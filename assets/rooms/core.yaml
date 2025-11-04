@@ -1,0 +1,66 @@
+version: 0.0.1
+model: core_001
+attachments:
+  att1:
+    position: [0.0, 0.0, 25.0]
+    rotation: 90.0
+  att2:
+    position: [-25.0, 0.0, 0.0]
+    rotation: 0.0
+  att3:
+    position: [0.0, 0.0, -25.0]
+    rotation: -90.0
+  att4:
+    position: [25.0, 0.0, 0.0]
+    rotation: 180.0
+shared:
+  lights_dyn:
+    type: light
+    chance: 1.0
+    red: [0.7, 1.0]
+    green: [0.7, 1.0]
+    blue: [0.7, 1.0]
+    strength: [0.9, 1.0]
+  spires:
+    name: spire
+    extends: lights_dyn
+    radius: 3.626
+  outer:
+    name: outer
+    extends: lights_dyn
+    radius: 22.102
+entities:
+  - name: middle
+    extends: lights_dyn
+    radius: 13.227
+    position: [0.0, 7.92601, 0.0]
+  - extends: spires
+    position:
+      - [-4.16667, 4.79242, 4.16667]
+      - [-4.16667, 4.79242, -4.16667]
+      - [4.16667, 4.79242, -4.16667]
+      - [4.16667, 4.79242, -4.16667]  # Yep, same position as spire3 (probably a typo)
+  - extends: outer
+    position:
+      - [15.32502, 11.95737, 15.32504]
+      - [-15.32502, 11.95737, 15.32504]
+      - [-15.32502, 11.95737, -15.32504]
+      - [15.32502, 11.95737, -15.32504]
+  - type: shadow
+    chance: 0.0
+    position: [0.0, 1.5, 0.0]
+  - type: charge_small
+    chance: 0.6
+    position:
+      - [2.79035, 0.0, 9.66773]
+      - [2.54214, 0.0, -10.23889]
+  - type: charge_tiny
+    chance: 0.9
+    position:
+      - [-13.16156, 0.0, 18.67933]
+      - [21.24939, 0.0, -20.46765]
+  - type: charge_tiny
+    chance: 0.2
+    position:
+      - [-20.85723, 0.0, -16.46317]
+      - [19.56752, 0.0, 21.47938]

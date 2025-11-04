@@ -1,0 +1,18 @@
+[package]
+name = "spider"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+ogl33 = { version = "0.2.0", features = ["debug_error_checks"] }
+glfw = { version = "0.60.0", features = ["serde"] }
+bytemuck = "1.24.0"
+image = "0.25.6"
+glam = "0.30.8"
+gltf = "=1.4.1"
+yaml-rust = "0.4.5"
+serde_json = "1.0.145"
+serde = "1.0.228"
+rodio = "0.21.1"
+rand = "0.9.2"
+bevy_ecs = "=0.16.1"
