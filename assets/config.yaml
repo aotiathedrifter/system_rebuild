@@ -48,7 +48,7 @@ rooms:
   - mansion_stairwell_1
   - mansion_catwalk_1
   - zevralyne_outdoors
-initial_room: lab_hallway_1
+initial_room: safehouse
 focus_on_start: true
 window:
   width: 1280

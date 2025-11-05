@@ -1,13 +1,13 @@
 version: 0.0.1
 model: lab_002
 attachments:
-  att1.000:
+  att1_000:
     position: [19.99999, 0.0, 12.24999]
     rotation: 89.99998884409983
-  att1.005:
+  att1_005:
     position: [20.00000, 0.0, -12.2499]
     rotation: 270.00000068324533
-  att1.003:
+  att1_003:
     position: [-16.25, 0.0, -0.0]
     rotation: -0.000013660378340025502
 shared:

@@ -2,10 +2,19 @@ version: 0.0.1
 model: void_001
 attachments:
   att1:
-    position: [0.0, 0.0, 0.0]
+    position: [-4.0, 0.0, -0.0]
     rotation: 0.0
 shared:
 entities:
   - type: light
-    position: [0.0, 1.0, 0.0]
-    radius: 20.0
+    name: center
+    chance: 1.0
+    red: [0.3858540654182434, 0.6538459062576294]
+    green: [0.516623318195343, 0.7999998331069946]
+    blue: [0.7166235446929932, 0.9846153855323792]
+    strength: [0.699999988079071, 0.8999999761581421]
+    radius: 26.272005081176758
+    position: [0.0, 8.903830528259277, -0.0]
+  - type: shadow
+    chance: 0.6
+    position: [1.6383305788040161, 0.0, -1.8422257900238037]
