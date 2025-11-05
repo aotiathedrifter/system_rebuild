@@ -103,7 +103,7 @@ fn get_effective_props(
 
     let props = match entry.as_hash() {
         Some(props) => props,
-        None => return Err(String::from("Attachments not correctly formatted")),
+        None => return Err(String::from("Props not correctly formatted")),
     };
 
     for (prop_name, prop) in props.iter() {

@@ -2,10 +2,36 @@ version: 0.0.1
 model: core_002
 attachments:
   att1:
-    position: [0.0, 0.0, 0.0]
-    rotation: 0.0
+    position: [0.0, 0.0, -16.5]
+    rotation: -90.0
 shared:
+  lights_dyn:
+    type: light
+    chance: 1.0
+    radius: 25.756
+    red: [0.7, 1.0]
+    green: [0.7, 1.0]
+    blue: [0.7, 1.0]
+    strength: [0.5, 0.6]
 entities:
-  - type: light
-    position: [0.0, 1.0, 0.0]
-    radius: 20.0
+  - extends: lights_dyn
+    name: main
+    radius: 25.756
+    position: [0.0, 10.80229, 0.0]
+  - extends: lights_dyn
+    name: inner
+    position:
+      - [17.0, 10.31173, -16.0]
+      - [-17.0, 10.31173, -16.0]
+      - [-17.0, 10.31173, 17.0]
+      - [17.0, 10.31173, 17.0]
+  - extends: lights_dyn
+    name: lower
+    strength: [0.3, 0.5]
+    radius: 12.151
+    position:
+      - [13.0, 2.31173, -11.0]
+      - [-13.0, 2.31173, -11.0]
+      - [-13.0, 2.31173, 13.0]
+      - [13.0, 2.31173, 13.0]
+    
