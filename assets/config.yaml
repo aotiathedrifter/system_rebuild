@@ -8,8 +8,17 @@ paths:
 models:
   shadow: "Core_Sylva.glb"
   core_001: "CoreRoom.glb"
+  core_002: "GardenOutdoors.glb"
+  core_003: "StairwellHallway.glb"
+  core_004: "SafeHouseRoom.glb"
   lab_001: "Lab_Observation_2.glb"
+  lab_002: "Lab_Hallway_1.glb"
   mansion_001: "Mansion_Balcony_1.glb"
+  mansion_002: "Mansion_Hallway_1.glb"
+  mansion_003: "Mansion_Overhang_1.glb"
+  mansion_004: "Mansion_Stairwell_1.glb"
+  mansion_005: "Mansion_Catwalk_1.glb"
+  void_001: "ZevralyneOutdoors.glb"
 textures:
   Skysoul: "Skysoul.png"
   Noise: "Noise.bmp"
@@ -28,8 +37,18 @@ shaders:
   debug_lines_program: ["debug.vert.glsl","debug.frag.glsl"]
 rooms:
   - core
+  - garden
+  - stairwell
+  - safehouse
   - lab_observation_2
-initial_room: core
+  - lab_hallway_1
+  - mansion_balcony_1
+  - mansion_hallway_1
+  - mansion_overhang_1
+  - mansion_stairwell_1
+  - mansion_catwalk_1
+  - zevralyne_outdoors
+initial_room: lab_hallway_1
 focus_on_start: true
 window:
   width: 1280

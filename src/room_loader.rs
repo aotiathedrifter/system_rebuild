@@ -226,7 +226,8 @@ impl<'a> RoomPrefab<'a> {
         // Load entities
         let mut entities = Vec::new();
 
-        if let Some(entity_defs) = room_config["entities"].as_vec() {
+        let entity_defs = room_config["entities"].as_vec();
+        if let Some(entity_defs) = entity_defs {
             for entity in entity_defs {
                 let properties = match get_effective_props(entity, &room_config["shared"]) {
                     Ok(props) => props,
@@ -269,7 +270,7 @@ impl<'a> RoomPrefab<'a> {
                     });
                 }
             }
-        } else {
+        } else if !room_config["entities"].is_null() {
             return Err(String::from("Entities not correctly formatted"));
         }
 

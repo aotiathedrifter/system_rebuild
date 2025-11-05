@@ -1,0 +1,62 @@
+version: 0.0.1
+model: mansion_001
+attachments:
+  att1_000:
+    position: [0.0, 0.0, 20.24999]
+    rotation: 89.99998884409983
+  att1_005:
+    position: [0.0, 0.0, -20.2500]
+    rotation: 270.00000068324533
+  att1_003:
+    position: [0.0, 12.0, -40.2500]
+    rotation: -90.00000933466734
+shared:
+  lights_dyn:
+    name: center
+    type: light
+    chance: 1.0
+    red: [0.408001, 0.982250]
+    green: [0.258182, 0.762615]
+    blue: [0.226965, 0.617198]
+    strength: [0.416504, 0.787378]
+  lights_small:
+    extends: lights_dyn
+    radius: 16.94962
+  lights_med:
+    extends: lights_dyn
+    radius: 20.24626
+entities:
+  - extends: lights_dyn
+    radius: 33.23993
+    position: [0.0, 22.83199, 1.350000]
+  - extends: lights_med
+    position:
+      - [0.0, 23.71028, -26.6499]
+      - [20.0, 23.71028, -26.6499]
+      - [-20.0, 23.71028, -26.6499]
+  - extends: lights_small
+    position:
+      - [14.0, 17.56228, 1.350000]
+      - [-14.0, 17.56228, 1.350000]
+  - type: charge_small
+    chance: 0.100000
+    position: [0.0, 12.0, -25.0]
+  - type: charge_small
+    chance: 0.600000
+    position: [0.0, 0.0, -0.0]
+  - type: shadow
+    chance: 0.050000
+    position:
+      - [-27.9999, 8.100000, -16.0]
+      - [28.00000, 8.100000, -16.0]
+      - [-10.0, 12.0, -38.0]
+      - [10.0, 12.0, -38.0]
+      - [21.0, 12.0, -23.0]
+      - [-21.0, 12.0, -23.0]
+  - type: shadow
+    chance: 0.200000
+    position:
+      - [12.0, 0.0, -4.64999]
+      - [12.0, 0.0, 7.350000]
+      - [-12.0, 0.0, 7.350000]
+      - [-12.0, 0.0, -4.64999]

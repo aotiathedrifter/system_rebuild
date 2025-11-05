@@ -1,0 +1,11 @@
+version: 0.0.1
+model: lab_002
+attachments:
+  att1:
+    position: [0.0, 0.0, 0.0]
+    rotation: 0.0
+shared:
+entities:
+  - type: light
+    position: [0.0, 1.0, 0.0]
+    radius: 20.0

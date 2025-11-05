@@ -10,6 +10,7 @@ mod snow;
 
 use core::f32;
 use std::{
+    collections::HashMap,
     f32::consts::PI,
     fs::{self, File},
 };
@@ -207,13 +208,27 @@ fn main() {
     let model2 = &models["lab_001"];
     let model3 = &models["mansion_001"];
 
-    let core_room =
-        RoomPrefab::from_file("assets/rooms/core.yaml", &models).expect("Couldn't load core room");
-    let lab_room = RoomPrefab::from_file("assets/rooms/lab_observation_2.yaml", &models)
-        .expect("Couldn't load lab room");
+    let room_list: Vec<String> = config["rooms"]
+        .as_vec()
+        .expect("Room list is not formatted correctly")
+        .iter()
+        .filter(|r| r.as_str().is_some())
+        .map(|r| r.as_str().unwrap().to_owned())
+        .collect();
+    let initial_room = config["initial_room"]
+        .as_str()
+        .expect("Initial room not formatted correctly");
 
-    core_room.model.bind();
-    lab_room.model.bind();
+    let mut room_map = HashMap::new();
+
+    for room in room_list {
+        match RoomPrefab::from_file(&format!("assets/rooms/{}.yaml", room), &models) {
+            Ok(room_prefab) => {
+                room_map.entry(room).insert_entry(room_prefab);
+            }
+            Err(e) => println!("Could not load room: {}", e),
+        }
+    }
 
     unsafe {
         glEnable(GL_CULL_FACE);
@@ -593,8 +608,11 @@ fn main() {
 
     let room_bounds = AABB::new(Vec3::new(-3.0, -1.5, -3.0), Vec3::new(3.0, 4.5, 3.0));
 
+    let initial_room_prefab = room_map
+        .get(initial_room)
+        .expect(&format!("The room {} is not loaded", initial_room));
     spawn_room(
-        &lab_room,
+        &initial_room_prefab,
         &mut phys_world,
         draw_main_shader,
         point_light_shader,
