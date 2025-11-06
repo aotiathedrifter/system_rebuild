@@ -27,9 +27,8 @@ use nova::{
     build_portal_draw_steps, calc_portals, render_portals,
 };
 use ogl33::{
-    GL_BLEND, GL_CULL_FACE, GL_DEPTH_TEST, GL_DST_ALPHA, GL_EQUAL, GL_FILL, GL_FRONT_AND_BACK,
-    GL_FUNC_ADD, GL_KEEP, GL_LINE, GL_MAX, GL_MULTISAMPLE, GL_ONE, GL_SRC_ALPHA, GL_STENCIL_TEST,
-    GLint, glBlendEquationSeparate, glBlendFuncSeparate, glDisable, glEnable, glLineWidth,
+    GL_BLEND, GL_CULL_FACE, GL_DEPTH_TEST, GL_EQUAL, GL_FILL, GL_FRONT_AND_BACK, GL_KEEP, GL_LINE,
+    GL_MULTISAMPLE, GL_ONE, GL_STENCIL_TEST, GLint, glBlendFunc, glDisable, glEnable, glLineWidth,
     glPolygonMode, glStencilFunc, glStencilOp,
 };
 use rand::{Rng, rng};
@@ -1111,8 +1110,9 @@ fn main() {
             unsafe {
                 glEnable(GL_BLEND);
                 glDisable(GL_DEPTH_TEST);
-                glBlendFuncSeparate(GL_SRC_ALPHA, GL_ONE, GL_SRC_ALPHA, GL_DST_ALPHA);
-                glBlendEquationSeparate(GL_FUNC_ADD, GL_MAX);
+                glBlendFunc(GL_ONE, GL_ONE);
+                //glBlendFuncSeparate(GL_SRC_ALPHA, GL_ONE, GL_SRC_ALPHA, GL_DST_ALPHA);
+                //glBlendEquationSeparate(GL_FUNC_ADD, GL_MAX);
             }
 
             plane.bind();

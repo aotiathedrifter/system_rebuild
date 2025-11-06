@@ -2,10 +2,36 @@ version: 0.0.1
 model: mansion_004
 attachments:
   att1:
-    position: [0.0, 0.0, 0.0]
-    rotation: 0.0
+    position: [-7.99999, 0.0, 16.29999]
+    rotation: 89.999995674289
+  att1_001:
+    position: [-7.99999, 10.0, 16.29999]
+    rotation: 89.999995674289
 shared:
+  lights_dyn:
+    type: light
+    name: center
+    chance: 1.0
+    red: [0.715693, 0.982250]
+    green: [0.258182, 0.577580]
+    blue: [0.226965, 0.386429]
+    strength: [0.300000, 0.699999]
+    radius: 10.83385
 entities:
-  - type: light
-    position: [0.0, 1.0, 0.0]
-    radius: 20.0
+  - extends: lights_dyn
+    radius: 28.54560
+    position: [0.0, 16.90383, -0.0]
+  - extends: lights_dyn
+    position:
+      - [11.0, 16.90383, -12.0]
+      - [11.0, 16.90383, -4.0]
+      - [11.0, 16.90383, 8.0]
+      - [-11.0, 16.90383, 8.0]
+      - [-11.0, 16.90383, -4.0]
+      - [-11.0, 16.90383, -12.0]
+      - [-11.0, 6.903831, 8.0]
+      - [11.0, 6.903831, 8.0]
+      - [3.0, 6.903831, 15.0]
+  - type: shadow
+    chance: 0.6
+    position: [0.0, 6.099999, -12.0]
