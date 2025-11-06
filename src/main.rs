@@ -18,6 +18,7 @@ use std::{
 use bevy_ecs::{component::Component, schedule::Schedule, system::Query, world::World};
 use control::{ActionMap, InputAction};
 use crystal::{AABB, Camera, ClipPlane, Plane, Ray, Transform};
+use formation::Model;
 use glam::{Mat3, Mat4, Quat, Vec2, Vec3};
 use glfw::{Action, Context};
 use hunter::AssetLoader;
@@ -31,7 +32,7 @@ use ogl33::{
     GL_MULTISAMPLE, GL_ONE, GL_STENCIL_TEST, GLint, glBlendFunc, glDisable, glEnable, glLineWidth,
     glPolygonMode, glStencilFunc, glStencilOp,
 };
-use rand::{Rng, rng};
+use rand::{Rng, rng, rngs::ThreadRng};
 use room_loader::RoomPrefab;
 use snow::VAO;
 use yaml_rust::YamlLoader;
@@ -56,6 +57,7 @@ fn spawn_room<'a>(
     phys_world: &mut nova::World<'a>,
     draw_callback: ObjectDrawCallback<'a>,
     light_callback: LightDrawCallback<'a>,
+    models: &'a HashMap<String, Model>,
 ) -> usize {
     let mut objects = Vec::new();
 
@@ -77,7 +79,7 @@ fn spawn_room<'a>(
 
     let mut rng = rng();
 
-    let mut get_rand = |prop: &Option<&room_loader::EntityProp>| match prop {
+    let mut get_rand = |prop: &Option<&room_loader::EntityProp>, rng: &mut ThreadRng| match prop {
         Some(prop) => match prop {
             room_loader::EntityProp::Scalar(val) => Some(*val),
             room_loader::EntityProp::Range(range) => Some(rng.random_range(range.0..range.1)),
@@ -90,22 +92,116 @@ fn spawn_room<'a>(
     const LIGHT_STRENGTH_MULT: f32 = 2.0;
     const LIGHT_RADIUS_MULT: f32 = 1.5;
     for entity in &room_def.entities {
-        match entity.entity_type.as_str() {
-            "light" => {
-                let radius = get_rand(&entity.properties.get("radius")).unwrap_or(1.0);
-                let strength = get_rand(&entity.properties.get("strength")).unwrap_or(1.0);
-                let red = get_rand(&entity.properties.get("red")).unwrap_or(1.0);
-                let green = get_rand(&entity.properties.get("green")).unwrap_or(1.0);
-                let blue = get_rand(&entity.properties.get("blue")).unwrap_or(1.0);
-                lights.push(phys_world.add_light(Light {
-                    position: entity.position,
-                    callback: light_callback,
-                    color: Vec3::new(red, green, blue),
-                    radius: radius * LIGHT_RADIUS_MULT,
-                    strength: strength * LIGHT_STRENGTH_MULT,
-                }));
+        let chance = get_rand(&entity.properties.get("chance"), &mut rng).unwrap_or(1.0);
+        if rng.random_range(0.0..=1.0) <= chance + 1.0 {
+            match entity.entity_type.as_str() {
+                "light" => {
+                    let radius =
+                        get_rand(&entity.properties.get("radius"), &mut rng).unwrap_or(1.0);
+                    let strength =
+                        get_rand(&entity.properties.get("strength"), &mut rng).unwrap_or(1.0);
+                    let red = get_rand(&entity.properties.get("red"), &mut rng).unwrap_or(1.0);
+                    let green = get_rand(&entity.properties.get("green"), &mut rng).unwrap_or(1.0);
+                    let blue = get_rand(&entity.properties.get("blue"), &mut rng).unwrap_or(1.0);
+                    lights.push(phys_world.add_light(Light {
+                        position: entity.position,
+                        callback: light_callback,
+                        color: Vec3::new(red, green, blue),
+                        radius: radius * LIGHT_RADIUS_MULT,
+                        strength: strength * LIGHT_STRENGTH_MULT,
+                    }));
+                }
+                "shadow" => {
+                    objects.push(phys_world.add_object(Object {
+                        transform: Transform {
+                            position: entity.position,
+                            rotation: Quat::IDENTITY,
+                        },
+                        scale: Vec3::splat(3.0),
+                        model: &models["shadow"],
+                        materials: vec![
+                            Material::Color(Vec3::ONE, "objColor".to_string()),
+                            Material::Color(Vec3::ZERO, "emitColor".to_string()),
+                            //Material::Texture(&texture3, "albedoTexture".to_string()),
+                        ],
+                        callback: draw_callback,
+                        visibile: true,
+                    }));
+                    lights.push(phys_world.add_light(Light {
+                        position: entity.position + Vec3::Y * 2.0,
+                        callback: light_callback,
+                        color: Vec3::new(0.9, 0.2, 0.2),
+                        radius: 12.0,
+                        strength: 2.0,
+                    }));
+                }
+                "charge_small" => {
+                    objects.push(phys_world.add_object(Object {
+                        transform: Transform {
+                            position: entity.position,
+                            rotation: Quat::IDENTITY,
+                        },
+                        scale: Vec3::splat(1.0),
+                        model: &models["charge_small"],
+                        materials: vec![
+                            Material::Color(Vec3::ONE, "objColor".to_string()),
+                            Material::Color(Vec3::ZERO, "emitColor".to_string()),
+                            //Material::Texture(&texture3, "albedoTexture".to_string()),
+                        ],
+                        callback: draw_callback,
+                        visibile: true,
+                    }));
+                    lights.push(phys_world.add_light(Light {
+                        position: entity.position + Vec3::Y,
+                        callback: light_callback,
+                        color: Vec3::new(0.0, 0.8, 0.476),
+                        radius: 3.0,
+                        strength: 1.0,
+                    }));
+                }
+                "charge_tiny" => {
+                    objects.push(phys_world.add_object(Object {
+                        transform: Transform {
+                            position: entity.position,
+                            rotation: Quat::IDENTITY,
+                        },
+                        scale: Vec3::splat(1.0),
+                        model: &models["charge_tiny"],
+                        materials: vec![
+                            Material::Color(Vec3::ONE, "objColor".to_string()),
+                            Material::Color(Vec3::ZERO, "emitColor".to_string()),
+                            //Material::Texture(&texture3, "albedoTexture".to_string()),
+                        ],
+                        callback: draw_callback,
+                        visibile: true,
+                    }));
+                    lights.push(phys_world.add_light(Light {
+                        position: entity.position + Vec3::Y * 0.6,
+                        callback: light_callback,
+                        color: Vec3::new(0.0, 0.8, 0.476),
+                        radius: 2.0,
+                        strength: 1.0,
+                    }));
+                }
+                "sylva" => {
+                    objects.push(phys_world.add_object(Object {
+                        transform: Transform {
+                            position: entity.position,
+                            rotation: Quat::IDENTITY,
+                        },
+                        scale: Vec3::splat(6.0),
+                        model: &models["sylva"],
+                        materials: vec![
+                            Material::Color(Vec3::ONE, "objColor".to_string()),
+                            Material::Color(Vec3::ZERO, "emitColor".to_string()),
+                            //Material::Texture(&texture3, "albedoTexture".to_string()),
+                        ],
+                        callback: draw_callback,
+                        visibile: true,
+                    }));
+                }
+                _ => {}
             }
-            _ => {}
         }
     }
 
@@ -373,8 +469,6 @@ fn main() {
         light_data[i] = (phase, random);
     }
 
-    const NUM_ROOMS: usize = 3;
-
     // Define rooms
     let mut phys_world = nova::World::new(&plane);
 
@@ -496,115 +590,6 @@ fn main() {
         visibile: true,
     });
 
-    let color_warp = |color: &Vec3| Vec3::new(color.y, color.z, color.x);
-
-    let color_warp2 = |color: &Vec3| Vec3::new(color.z, color.x, color.y);
-
-    let color_warps: [Option<Box<&dyn Fn(&Vec3) -> Vec3>>; NUM_ROOMS] = [
-        None,
-        Some(Box::new(&color_warp)),
-        Some(Box::new(&color_warp2)),
-    ];
-
-    let light_data_calc = |phase: f32, rate: f32, time: f32| {
-        (
-            Vec3::new(
-                ((time + phase) * orbit_rate).cos() * orbit_radius,
-                1.0 + ((time + phase) * wobble_rate).cos() * wobble_size,
-                ((time + phase) * orbit_rate).sin() * orbit_radius,
-            ),
-            Vec3::new(
-                ((time * rate + rate).sin() / 2.0) + 0.5,
-                (((time * rate + rate) / 2.0).sin() / 2.0) + 0.5,
-                (((time * rate + rate) / 4.0).sin() / 2.0) + 0.5,
-            ) * 0.7
-                + Vec3::splat(0.2),
-        )
-    };
-
-    let mut light_objects = [[0; NUM_LIGHTS]; NUM_ROOMS];
-    let mut lights = [[0; NUM_LIGHTS]; NUM_ROOMS];
-    for j in 0..NUM_ROOMS {
-        for (i, (phase, rate)) in light_data.iter().enumerate() {
-            let (light_pos, mut light_col) = (light_data_calc)(*phase, *rate, 0.0);
-            if let Some(color_warp) = &color_warps[j] {
-                light_col = (color_warp)(&light_col);
-            }
-            light_objects[j][i] = phys_world.add_object(Object {
-                transform: Transform {
-                    position: light_pos,
-                    rotation: Quat::IDENTITY,
-                },
-                scale: Vec3::splat(if i == 0 { 0.2 } else { 0.1 }),
-                model: &cube,
-                materials: vec![
-                    Material::Color(Vec3::splat(0.0), "objColor".to_string()),
-                    Material::Color(light_col, "emitColor".to_string()),
-                ],
-                callback: draw_main_shader,
-                visibile: true,
-            });
-            lights[j][i] = phys_world.add_light(Light {
-                position: light_pos,
-                color: light_col,
-                radius: 3.0,
-                strength: 2.0,
-                callback: point_light_shader,
-            });
-        }
-    }
-
-    let mut debug_objs = [[0; 2]; NUM_ROOMS];
-
-    for i in 0..NUM_ROOMS {
-        let floor_hit_object = phys_world.add_object(Object {
-            transform: Transform {
-                position: Vec3::ZERO,
-                rotation: Quat::IDENTITY,
-            },
-            scale: Vec3::splat(0.1),
-            model: &ghost_cube,
-            materials: vec![
-                Material::Color(Vec3::ZERO, "objColor".to_string()),
-                Material::Color(Vec3::new(0.9, 0.1, 0.1), "emitColor".to_string()),
-            ],
-            callback: draw_main_shader,
-            visibile: false,
-        });
-
-        let model_hit_object = phys_world.add_object(Object {
-            transform: Transform {
-                position: Vec3::ZERO,
-                rotation: Quat::IDENTITY,
-            },
-            scale: Vec3::splat(0.02),
-            model: &ghost_cube,
-            materials: vec![
-                Material::Color(Vec3::ZERO, "objColor".to_string()),
-                Material::Color(Vec3::new(0.2, 0.8, 0.1), "emitColor".to_string()),
-            ],
-            callback: draw_main_shader,
-            visibile: false,
-        });
-
-        debug_objs[i] = [floor_hit_object, model_hit_object];
-    }
-
-    let mut room1_objs = vec![main_model_object];
-    let mut room2_objs = vec![main_model_object3];
-    let mut room3_objs = vec![main_model_object2];
-    let room_objs = [&mut room1_objs, &mut room2_objs, &mut room3_objs];
-
-    for j in 0..NUM_ROOMS {
-        room_objs[j].push(floor_object);
-        for obj in light_objects[j] {
-            room_objs[j].push(obj);
-        }
-        for obj in debug_objs[j] {
-            room_objs[j].push(obj);
-        }
-    }
-
     let room_bounds = AABB::new(Vec3::new(-3.0, -1.5, -3.0), Vec3::new(3.0, 4.5, 3.0));
 
     let initial_room_prefab = room_map
@@ -615,6 +600,7 @@ fn main() {
         &mut phys_world,
         draw_main_shader,
         point_light_shader,
+        &models,
     );
 
     /*let room1 = phys_world.add_room(Room {
@@ -989,7 +975,7 @@ fn main() {
 
         let plane_hit = ray.vs_plane(&floor_plane);
 
-        for i in 0..NUM_ROOMS {
+        /*for i in 0..NUM_ROOMS {
             let obj = &mut phys_world.objects[debug_objs[i][0]];
             if plane_hit.is_some() && i == current_room {
                 let hit_point = camera.position + camera.view * plane_hit.unwrap();
@@ -1014,7 +1000,7 @@ fn main() {
             } else {
                 obj.visibile = false;
             }
-        }
+        }*/
 
         //let draw_debug_plane_3d = |position, normal, size, color| {};
 
@@ -1058,7 +1044,7 @@ fn main() {
                           room: usize,
                           scene_debugs: &mut Vec<SceneDebugInfo>| {
             let room = &phys_world.rooms[room];
-            white_pixel_texture.bind_to_slot(0);
+            white_pixel_texture.bind_to_slot(0).expect("Bad slot");
 
             (main_program_common)(*view, *projection, clip_plane.clone());
             for obj in &room.objects {
@@ -1259,41 +1245,6 @@ fn main() {
                         ((i + 1) * 3) as f32,
                         debug_colors[(i % 7) + 1 + 7],
                     );
-
-                    /*// FOV Left
-                    let camera_right = camera.view.cross(camera.up);
-                    let fov_left = (camera.view
-                        - camera_right * camera.aspect_ratio * (camera.fov / 2.0).tan())
-                    .normalize();
-                    let fov_angle = fov_left.z.atan2(fov_left.x);
-                    let transform = Mat4::from_translation(portal_debug.camera_pos)
-                        * Mat4::from_rotation_y(-fov_angle)
-                        * Mat4::from_scale(Vec3::splat(
-                            Vec2::new(fov_left.x, fov_left.z).length() * 4.0,
-                        ));
-                    debug_lines_program.set_mat4("transform", &transform);
-                    unit_line.bind_and_draw();
-
-                    // FOV Right
-                    let camera_right = camera.view.cross(camera.up);
-                    let fov_right = (camera.view
-                        + camera_right * camera.aspect_ratio * (camera.fov / 2.0).tan())
-                    .normalize();
-                    let fov_angle = fov_right.z.atan2(fov_right.x);
-                    let transform = Mat4::from_translation(portal_debug.camera_pos)
-                        * Mat4::from_rotation_y(-fov_angle)
-                        * Mat4::from_scale(Vec3::splat(
-                            Vec2::new(fov_left.x, fov_left.z).length() * 4.0,
-                        ));
-                    debug_lines_program.set_mat4("transform", &transform);
-                    unit_line.bind_and_draw();*/
-
-                    /*
-                    let portal_quad = Portal::get_world_quad(
-                        &portal_debug.portal_in_transform,
-                        portal_debug.portal_in_size,
-                    );
-                    */
 
                     //if camera.get_frustum().is_quad_visible(&portal_quad) {
                     // Portal in

@@ -49,6 +49,9 @@ entities:
   - type: shadow
     chance: 0.0
     position: [0.0, 1.5, 0.0]
+  - type: sylva
+    chance: 1.0
+    position: [0.0, 2.5, 0.0]
   - type: charge_small
     chance: 0.6
     position:
