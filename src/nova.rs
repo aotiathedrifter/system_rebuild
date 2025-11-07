@@ -16,43 +16,42 @@ pub type PortalDrawCallback<'a> =
 pub type ObjectDrawCallback<'a> = &'a dyn Fn(&Mat4, &Mat4, &Vec3, &ClipPlane, &Object);
 pub type LightDrawCallback<'a> = &'a dyn Fn(&Vec3, &Light);
 
-pub enum Material<'a> {
+pub enum Material {
     Color(Vec3, String),
-    Texture(&'a Texture, String),
+    Texture(Texture, String),
 }
 
-pub struct Object<'a> {
+pub struct Object {
     pub transform: Transform,
     pub scale: Vec3, // TODO: Combine with Transform? As it is, that would imply either:
     //  - That portals can rescale space (nope)
     //  - That portal entrys may be a different size than their exits (technically this is already true)
-    pub model: &'a Model,
-    pub materials: Vec<Material<'a>>,
-    pub callback: ObjectDrawCallback<'a>,
+    pub model: Model,
+    pub materials: Vec<Material>,
+    pub callback_id: usize, //: ObjectDrawCallback<'a>,
     pub visibile: bool,
 }
 
-pub struct Light<'a> {
+pub struct Light {
     pub position: Vec3,
     pub color: Vec3,
     pub strength: f32,
     pub radius: f32,
-    pub callback: LightDrawCallback<'a>,
+    pub callback_id: usize, //: LightDrawCallback<'a>,
 }
 
-pub struct Room<'a> {
-    pub portals: Vec<Portal<'a>>,
+pub struct Room {
+    pub portals: Vec<Portal>,
     pub bounds: AABB,
     pub callback_id: usize,
     pub objects: Vec<usize>,
     pub lights: Vec<usize>,
 }
 
-pub struct World<'a> {
-    pub rooms: Vec<Room<'a>>,
-    pub objects: Vec<Object<'a>>,
-    pub lights: Vec<Light<'a>>,
-    portal_mesh: &'a Model,
+pub struct World {
+    pub rooms: Vec<Room>,
+    pub objects: Vec<Object>,
+    pub lights: Vec<Light>,
 }
 
 // Note that hit_point and hit_normal are local to the hit room's coordinate space
@@ -64,13 +63,12 @@ pub struct RaycastResult {
     pub dist: f32,
 }
 
-impl<'a> World<'a> {
-    pub fn new(portal_mesh: &'a Model) -> Self {
+impl World {
+    pub fn new() -> Self {
         Self {
             rooms: Vec::new(),
             lights: Vec::new(),
             objects: Vec::new(),
-            portal_mesh,
         }
     }
 
@@ -128,17 +126,17 @@ impl<'a> World<'a> {
         }
     }
 
-    pub fn add_room(&mut self, room: Room<'a>) -> usize {
+    pub fn add_room(&mut self, room: Room) -> usize {
         self.rooms.push(room);
         self.rooms.len() - 1
     }
 
-    pub fn add_object(&mut self, object: Object<'a>) -> usize {
+    pub fn add_object(&mut self, object: Object) -> usize {
         self.objects.push(object);
         self.objects.len() - 1
     }
 
-    pub fn add_light(&mut self, light: Light<'a>) -> usize {
+    pub fn add_light(&mut self, light: Light) -> usize {
         self.lights.push(light);
         self.lights.len() - 1
     }
@@ -154,14 +152,12 @@ impl<'a> World<'a> {
         let room_a_portal = self.rooms[room_a].portals.len();
         let room_b_portal = self.rooms[room_b].portals.len();
         self.rooms[room_a].portals.push(Portal {
-            model: self.portal_mesh,
             size,
             target_room: room_b,
             target_portal: room_b_portal,
             transform: transform_a,
         });
         self.rooms[room_b].portals.push(Portal {
-            model: self.portal_mesh,
             size,
             target_room: room_a,
             target_portal: room_a_portal,
@@ -171,15 +167,14 @@ impl<'a> World<'a> {
     }
 }
 
-pub struct Portal<'a> {
+pub struct Portal {
     pub transform: Transform,
-    pub model: &'a Model,
     pub size: Vec2,
     pub target_room: usize,
     pub target_portal: usize,
 }
 
-impl<'a> Portal<'a> {
+impl Portal {
     pub fn get_world_quad(transform: &Transform, size: Vec2) -> Quad {
         let quad_transform = Mat4::from_translation(transform.position)
             * Mat4::from_quat(transform.rotation)
@@ -214,7 +209,6 @@ pub struct DrawStep<'a> {
     pub step_render: usize,
     pub portal_transform_look_in: Option<&'a Transform>,
     pub portal_scale: Vec3,
-    pub portal_model_look_in: Option<&'a Model>,
     pub camera: Camera,
     pub world_shift: Vec3,
     pub next_steps: Vec<usize>,
@@ -265,7 +259,7 @@ pub struct SceneDebugInfo {
 
 pub fn build_portal_draw_steps<'a>(
     camera: &'a Camera,
-    rooms: &'a Vec<Room<'a>>,
+    rooms: &'a Vec<Room>,
     current_room: usize,
     max_depth: i32,
     portal_debugs: &'a mut Vec<PortalDebugInfo>,
@@ -307,7 +301,6 @@ pub fn build_portal_draw_steps<'a>(
     draw_steps.push(DrawStep {
         step_render: room.callback_id,
         portal_transform_look_in: None,
-        portal_model_look_in: None,
         portal_scale: Vec3::ZERO,
         camera: camera.clone(),
         world_shift: Vec3::ZERO,
@@ -324,9 +317,9 @@ pub fn build_portal_draw_steps<'a>(
 }
 
 fn build_portal_draw_steps_recurse<'a, 'b, 'c>(
-    portal: &'a Portal<'a>,
+    portal: &'a Portal,
     portal_depth: i32,
-    rooms: &'a Vec<Room<'a>>,
+    rooms: &'a Vec<Room>,
     world_shift: Vec3,
     world_shift_count: &mut u32,
     world_shift_accum: &mut Vec3,
@@ -432,8 +425,7 @@ where
         draw_steps.push(DrawStep {
             step_render: room.callback_id,
             portal_transform_look_in: Some(&portal.transform),
-            portal_model_look_in: Some(portal.model),
-            portal_scale: Vec3::new(portal.size.x / 2.0, 0.0, portal.size.y / 2.0),
+            portal_scale: Vec3::new(portal.size.x / 2.0, 1.0, portal.size.y / 2.0),
             camera: camera.clone(),
             world_shift: next_world_shift,
             next_steps,
@@ -453,8 +445,8 @@ fn get_visible_portals<'a>(
     room: &'a Room,
     world_shift: Vec3,
     viewpoint: Vec3,
-) -> Vec<&'a Portal<'a>> {
-    let mut portals: Vec<&'a Portal<'a>> = Vec::new();
+) -> Vec<&'a Portal> {
+    let mut portals: Vec<&'a Portal> = Vec::new();
     for portal in &room.portals {
         let portal_transform = Transform {
             position: portal.transform.position + world_shift,
@@ -481,6 +473,7 @@ pub fn render_portals(
     portal_pushback_program: &ShaderProgram,
     portal_draw_callbacks: &Vec<PortalDrawCallback>,
     mut scene_debugs: &mut Vec<SceneDebugInfo>,
+    portal_model: &Model,
 ) {
     let portal_depth = 0;
 
@@ -499,6 +492,7 @@ pub fn render_portals(
         portal_draw_callbacks,
         portal_depth,
         &mut scene_debugs,
+        portal_model,
     );
 
     unsafe {
@@ -515,6 +509,7 @@ fn render_portal_step(
     portal_draw_callbacks: &Vec<PortalDrawCallback>,
     portal_depth: i32,
     mut scene_debugs: &mut Vec<SceneDebugInfo>,
+    portal_model: &Model,
 ) {
     unsafe {
         glStencilFunc(GL_EQUAL, portal_depth, 0xFF);
@@ -559,7 +554,7 @@ fn render_portal_step(
         unlit_program.set_mat4("projection", &projection);
         unlit_program.set_mat4("transform", &transform);
 
-        next_step_info.portal_model_look_in.unwrap().bind_and_draw();
+        portal_model.bind_and_draw();
 
         // Set stencil check equal to portal depth
         unsafe {
@@ -576,7 +571,7 @@ fn render_portal_step(
         portal_pushback_program.set_mat4("projection", &projection);
         portal_pushback_program.set_mat4("transform", &transform);
         portal_pushback_program.set_vec3("clearColor", &Vec3::ZERO);
-        next_step_info.portal_model_look_in.unwrap().draw();
+        portal_model.draw();
 
         // Reset depth func
         unsafe {
@@ -599,6 +594,7 @@ fn render_portal_step(
             portal_draw_callbacks,
             portal_depth + 1,
             &mut scene_debugs,
+            portal_model,
         );
 
         // Pop stencil off (decrement) when done descending (Alt option: overwrite before descending again?)
@@ -613,7 +609,7 @@ fn render_portal_step(
         unlit_program.set_mat4("projection", &projection);
         unlit_program.set_mat4("transform", &transform);
 
-        next_step_info.portal_model_look_in.unwrap().bind_and_draw();
+        portal_model.bind_and_draw();
 
         unsafe {
             glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);

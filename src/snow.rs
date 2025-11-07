@@ -136,6 +136,7 @@ fn set_pos_col_uv_attribs(vert_size: usize) {
     }
 }
 
+#[derive(Clone)]
 pub struct VAO(pub GLuint);
 impl VAO {
     pub fn new() -> Option<Self> {

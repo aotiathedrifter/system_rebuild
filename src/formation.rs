@@ -1,7 +1,8 @@
 use glam::Vec3;
+use gltf::json::extensions::mesh;
 use ogl33::{GL_LINES, GL_TRIANGLES, GL_UNSIGNED_INT, GLenum, glDrawElements};
 
-use crate::snow;
+use crate::{crystal::AABB, snow};
 
 pub type Vertex = [f32; 11];
 pub type TriIndexes = [u32; 3];
@@ -64,6 +65,69 @@ const PLANE_VERTICES: [Vertex; 4] = [
 
 const PLANE_INDICES: [TriIndexes; 2] = [[0, 1, 3], [1, 2, 3]];
 
+const PORTAL_SECONDARY_OFFSET: f32 = -0.1;
+
+const PORTAL_VERTICES: [Vertex; 8] = [
+    [1.0, 0.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 0.0, 0.0, 0.0],
+    [1.0, 0.0, -1.0, 1.0, 1.0, 1.0, 1.0, 0.0, 0.0, 0.0, 0.0],
+    [-1.0, 0.0, -1.0, 1.0, 1.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+    [-1.0, 0.0, 1.0, 1.0, 1.0, 1.0, 0.0, 1.0, 0.0, 0.0, 0.0],
+    [
+        1.0,
+        PORTAL_SECONDARY_OFFSET,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        0.0,
+        0.0,
+        0.0,
+    ],
+    [
+        1.0,
+        PORTAL_SECONDARY_OFFSET,
+        -1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+    ],
+    [
+        -1.0,
+        PORTAL_SECONDARY_OFFSET,
+        -1.0,
+        1.0,
+        1.0,
+        1.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+    ],
+    [
+        -1.0,
+        PORTAL_SECONDARY_OFFSET,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        0.0,
+        1.0,
+        0.0,
+        0.0,
+        0.0,
+    ],
+];
+
+const PORTAL_INDICES: [TriIndexes; 4] = [[0, 1, 3], [1, 2, 3], [4, 5, 7], [5, 6, 7]];
+
 const LINE_VERTICES: [Vertex; 2] = [
     [0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0],
     [1.0, 0.0, 0.0, 1.0, 1.0, 1.0, 0.0, 1.0, 0.0, 1.0, 0.0],
@@ -104,6 +168,7 @@ fn calculate_normals(verticies: &mut [Vertex], indicies: &[TriIndexes]) {
     }
 }
 
+#[derive(Clone)]
 pub struct Model {
     vao: snow::VAO,
     elements: usize,
@@ -166,6 +231,30 @@ impl Model {
             Ok(Self {
                 vao,
                 elements: PLANE_INDICES.len() * 3,
+                primitive_type: GL_TRIANGLES,
+                mesh,
+            })
+        } else {
+            Err(vao.err().unwrap())
+        }
+    }
+
+    pub fn gen_portal_surface(save_mesh: bool) -> Result<Self, String> {
+        let mut plane_verts = PORTAL_VERTICES.clone();
+        calculate_normals(&mut plane_verts, &PORTAL_INDICES);
+        let vao = snow::VAO::new_from_data(
+            bytemuck::cast_slice(&plane_verts),
+            bytemuck::cast_slice(&PORTAL_INDICES),
+            size_of::<Vertex>(),
+        );
+        if let Ok(vao) = vao {
+            let mesh = match save_mesh {
+                true => Some(Self::gen_mesh(&plane_verts, &PORTAL_INDICES)),
+                false => None,
+            };
+            Ok(Self {
+                vao,
+                elements: PORTAL_INDICES.len() * 3,
                 primitive_type: GL_TRIANGLES,
                 mesh,
             })
@@ -286,5 +375,29 @@ impl Model {
     pub fn bind_and_draw(&self) {
         self.bind();
         self.draw();
+    }
+
+    pub fn get_aabb(&self) -> Result<AABB, String> {
+        match &self.mesh {
+            Some(mesh) => {
+                if mesh.len() == 0 {
+                    return Err(String::from("Mesh has no verticies. Cannot generate AABB."));
+                }
+                let mut min = mesh[0][0];
+                let mut max = min;
+                for tri in mesh {
+                    for vert in tri {
+                        min = min.min(*vert);
+                        max = max.max(*vert);
+                    }
+                }
+                Ok(AABB::new(min, max))
+            }
+            None => {
+                return Err(String::from(
+                    "Model was not loaded with its mesh. Cannot generate AABB.",
+                ));
+            }
+        }
     }
 }

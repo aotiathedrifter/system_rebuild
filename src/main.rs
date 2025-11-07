@@ -15,17 +15,23 @@ use std::{
     fs::{self, File},
 };
 
-use bevy_ecs::{component::Component, schedule::Schedule, system::Query, world::World};
-use control::{ActionMap, InputAction};
-use crystal::{AABB, Camera, ClipPlane, Plane, Ray, Transform};
+use bevy_ecs::{
+    component::Component,
+    resource::Resource,
+    schedule::Schedule,
+    system::{Res, ResMut, Single},
+    world::World,
+};
+use control::InputAction;
+use crystal::{Camera, ClipPlane, Ray, Transform};
 use formation::Model;
-use glam::{Mat3, Mat4, Quat, Vec2, Vec3};
-use glfw::{Action, Context};
+use glam::{Mat4, Quat, Vec2, Vec3};
+use glfw::{Action, Context, PWindow, WindowEvent};
 use hunter::AssetLoader;
 use image::{DynamicImage, imageops};
 use nova::{
-    Light, LightDrawCallback, Material, Object, ObjectDrawCallback, Portal, Room, SceneDebugInfo,
-    build_portal_draw_steps, calc_portals, render_portals,
+    Light, Material, Object, Portal, Room, SceneDebugInfo, build_portal_draw_steps, calc_portals,
+    render_portals,
 };
 use ogl33::{
     GL_BLEND, GL_CULL_FACE, GL_DEPTH_TEST, GL_EQUAL, GL_FILL, GL_FRONT_AND_BACK, GL_KEEP, GL_LINE,
@@ -33,9 +39,10 @@ use ogl33::{
     glPolygonMode, glStencilFunc, glStencilOp,
 };
 use rand::{Rng, rng, rngs::ThreadRng};
+use rodio::{OutputStream, Sink};
 use room_loader::RoomPrefab;
-use snow::VAO;
-use yaml_rust::YamlLoader;
+use snow::{Framebuffer, ShaderProgram, Texture, VAO};
+use yaml_rust::{Yaml, YamlLoader};
 
 const MOVE_SPEED: f32 = 8.0;
 const LOOK_Y_SENS: f32 = 0.16;
@@ -52,13 +59,22 @@ const WORLD_LIGHT: Vec3 = Vec3::ZERO; // Vec3::new(0.3, 0.1, 0.3);
 // https://crates.io/crates/gstreamer-gl
 // Maybe https://crates.io/crates/wgpu
 
+#[derive(Clone)]
+enum PortalTracker {
+    Open { transform: Transform, size: Vec2 },
+    Connected { portal_id: usize },
+}
+
+struct RoomTracker {
+    room_id: usize,
+    attachments: Vec<PortalTracker>,
+}
+
 fn spawn_room<'a>(
-    room_def: &RoomPrefab<'a>,
-    phys_world: &mut nova::World<'a>,
-    draw_callback: ObjectDrawCallback<'a>,
-    light_callback: LightDrawCallback<'a>,
+    room_def: &RoomPrefab,
+    phys_world: &mut nova::World,
     models: &'a HashMap<String, Model>,
-) -> usize {
+) -> RoomTracker {
     let mut objects = Vec::new();
 
     objects.push(phys_world.add_object(Object {
@@ -67,19 +83,19 @@ fn spawn_room<'a>(
             rotation: Quat::IDENTITY,
         },
         scale: Vec3::ONE,
-        model: &room_def.model,
+        model: models[&room_def.model].clone(),
         materials: vec![
             Material::Color(Vec3::ONE, "objColor".to_string()),
             Material::Color(Vec3::ZERO, "emitColor".to_string()),
             //Material::Texture(&texture3, "albedoTexture".to_string()),
         ],
-        callback: draw_callback,
+        callback_id: 0,
         visibile: true,
     }));
 
     let mut rng = rng();
 
-    let mut get_rand = |prop: &Option<&room_loader::EntityProp>, rng: &mut ThreadRng| match prop {
+    let get_rand = |prop: &Option<&room_loader::EntityProp>, rng: &mut ThreadRng| match prop {
         Some(prop) => match prop {
             room_loader::EntityProp::Scalar(val) => Some(*val),
             room_loader::EntityProp::Range(range) => Some(rng.random_range(range.0..range.1)),
@@ -91,6 +107,7 @@ fn spawn_room<'a>(
     let mut lights = Vec::new();
     const LIGHT_STRENGTH_MULT: f32 = 2.0;
     const LIGHT_RADIUS_MULT: f32 = 1.5;
+    // TODO: Hold references to static meshes in World, and store in Objects by index
     for entity in &room_def.entities {
         let chance = get_rand(&entity.properties.get("chance"), &mut rng).unwrap_or(1.0);
         if rng.random_range(0.0..=1.0) <= chance + 1.0 {
@@ -105,7 +122,7 @@ fn spawn_room<'a>(
                     let blue = get_rand(&entity.properties.get("blue"), &mut rng).unwrap_or(1.0);
                     lights.push(phys_world.add_light(Light {
                         position: entity.position,
-                        callback: light_callback,
+                        callback_id: 0,
                         color: Vec3::new(red, green, blue),
                         radius: radius * LIGHT_RADIUS_MULT,
                         strength: strength * LIGHT_STRENGTH_MULT,
@@ -118,18 +135,18 @@ fn spawn_room<'a>(
                             rotation: Quat::IDENTITY,
                         },
                         scale: Vec3::splat(3.0),
-                        model: &models["shadow"],
+                        model: models["shadow"].clone(),
                         materials: vec![
                             Material::Color(Vec3::ONE, "objColor".to_string()),
                             Material::Color(Vec3::ZERO, "emitColor".to_string()),
                             //Material::Texture(&texture3, "albedoTexture".to_string()),
                         ],
-                        callback: draw_callback,
+                        callback_id: 0,
                         visibile: true,
                     }));
                     lights.push(phys_world.add_light(Light {
                         position: entity.position + Vec3::Y * 2.0,
-                        callback: light_callback,
+                        callback_id: 0,
                         color: Vec3::new(0.9, 0.2, 0.2),
                         radius: 12.0,
                         strength: 2.0,
@@ -142,18 +159,18 @@ fn spawn_room<'a>(
                             rotation: Quat::IDENTITY,
                         },
                         scale: Vec3::splat(1.0),
-                        model: &models["charge_small"],
+                        model: models["charge_small"].clone(),
                         materials: vec![
                             Material::Color(Vec3::ONE, "objColor".to_string()),
                             Material::Color(Vec3::ZERO, "emitColor".to_string()),
                             //Material::Texture(&texture3, "albedoTexture".to_string()),
                         ],
-                        callback: draw_callback,
+                        callback_id: 0,
                         visibile: true,
                     }));
                     lights.push(phys_world.add_light(Light {
                         position: entity.position + Vec3::Y,
-                        callback: light_callback,
+                        callback_id: 0,
                         color: Vec3::new(0.0, 0.8, 0.476),
                         radius: 3.0,
                         strength: 1.0,
@@ -166,18 +183,18 @@ fn spawn_room<'a>(
                             rotation: Quat::IDENTITY,
                         },
                         scale: Vec3::splat(1.0),
-                        model: &models["charge_tiny"],
+                        model: models["charge_tiny"].clone(),
                         materials: vec![
                             Material::Color(Vec3::ONE, "objColor".to_string()),
                             Material::Color(Vec3::ZERO, "emitColor".to_string()),
                             //Material::Texture(&texture3, "albedoTexture".to_string()),
                         ],
-                        callback: draw_callback,
+                        callback_id: 0,
                         visibile: true,
                     }));
                     lights.push(phys_world.add_light(Light {
                         position: entity.position + Vec3::Y * 0.6,
-                        callback: light_callback,
+                        callback_id: 0,
                         color: Vec3::new(0.0, 0.8, 0.476),
                         radius: 2.0,
                         strength: 1.0,
@@ -190,13 +207,13 @@ fn spawn_room<'a>(
                             rotation: Quat::IDENTITY,
                         },
                         scale: Vec3::splat(6.0),
-                        model: &models["sylva"],
+                        model: models["sylva"].clone(),
                         materials: vec![
                             Material::Color(Vec3::ONE, "objColor".to_string()),
                             Material::Color(Vec3::ZERO, "emitColor".to_string()),
                             //Material::Texture(&texture3, "albedoTexture".to_string()),
                         ],
-                        callback: draw_callback,
+                        callback_id: 0,
                         visibile: true,
                     }));
                 }
@@ -205,40 +222,194 @@ fn spawn_room<'a>(
         }
     }
 
-    phys_world.add_room(Room {
+    let mut attachments = Vec::new();
+    for attachment in &room_def.attachments {
+        attachments.push(PortalTracker::Open {
+            transform: Transform {
+                position: attachment.position,
+                rotation: attachment.rotation,
+            },
+            size: Vec2::new(4.0, 6.0),
+        });
+    }
+
+    let mut aabb = models[&room_def.model]
+        .get_aabb()
+        .expect("Room model was not loaded correctly");
+    aabb.min -= Vec3::splat(20.0);
+    aabb.max += Vec3::splat(20.0);
+    let room_id = phys_world.add_room(Room {
         callback_id: 0,
-        bounds: AABB::new(Vec3::splat(-1.0), Vec3::splat(1.0)),
+        bounds: aabb,
         objects,
         lights,
         portals: Vec::new(),
-    })
+    });
+    RoomTracker {
+        room_id,
+        attachments,
+    }
+}
+
+fn ensure_room_filled<'a, 'b>(
+    spawned_rooms: &mut Vec<RoomTracker>,
+    room_id: usize,
+    rng: &mut ThreadRng,
+    phys_world: &'b mut nova::World,
+    spawnable_rooms: &Vec<&String>,
+    room_map: &'a HashMap<&String, RoomPrefab>,
+    spawn_room: &'b mut dyn FnMut(&RoomPrefab, &mut nova::World) -> RoomTracker,
+) {
+    for source_attachment_idx in 0..spawned_rooms[room_id].attachments.len() {
+        match spawned_rooms[room_id].attachments[source_attachment_idx].clone() {
+            PortalTracker::Open {
+                transform: source_transform,
+                size: source_size,
+            } => {
+                let room_to_spawn = &spawnable_rooms[rng.random_range(0..spawnable_rooms.len())];
+
+                let room_prefab = room_map
+                    .get(room_to_spawn)
+                    .expect(&format!("The {} room is not loaded", room_to_spawn));
+                let new_room = spawn_room(room_prefab, phys_world);
+                assert!(
+                    spawned_rooms.len() == new_room.room_id,
+                    "Expected room id to match spawned room length: {}, {}",
+                    spawned_rooms.len(),
+                    new_room.room_id
+                );
+                let new_room_id = new_room.room_id;
+                spawned_rooms.push(new_room);
+
+                let target_attachment =
+                    rng.random_range(0..spawned_rooms[new_room_id].attachments.len());
+
+                let new_room_att1 = match &spawned_rooms[new_room_id].attachments[target_attachment]
+                {
+                    PortalTracker::Open { transform, size: _ } => transform,
+                    _ => panic!("Expected the portal to be unconnected at this point"),
+                };
+                let (portal_a, portal_b) = phys_world.add_portals(
+                    spawned_rooms[room_id].room_id,
+                    source_transform.clone(),
+                    spawned_rooms[new_room_id].room_id,
+                    new_room_att1.clone(),
+                    source_size,
+                );
+                spawned_rooms[room_id].attachments[source_attachment_idx] =
+                    PortalTracker::Connected {
+                        portal_id: portal_a,
+                    };
+                spawned_rooms[new_room_id].attachments[target_attachment] =
+                    PortalTracker::Connected {
+                        portal_id: portal_b,
+                    };
+            }
+            _ => {}
+        }
+    }
+}
+
+#[derive(Resource)]
+struct Assets {
+    asset_loader: AssetLoader,
+    models: HashMap<String, Model>,
+    textures: HashMap<String, Texture>,
+    shaders: HashMap<String, ShaderProgram>,
+}
+
+#[derive(Resource)]
+struct Framebuffers {
+    main_fbo: Framebuffer,
+    multi_fbo: Option<Framebuffer>,
+    effects_fbos: [Framebuffer; 3],
+}
+
+#[derive(Resource)]
+struct WindowInfo {
+    window: PWindow,
+    mouse_captured: bool,
+    last_cursor: Vec2,
+    width: i32,
+    height: i32,
+}
+
+#[derive(Resource)]
+struct WindowEvents {
+    events: Vec<WindowEvent>,
+}
+
+#[derive(Resource, Clone)]
+struct Config {
+    config: Yaml,
+    use_msaa: bool,
+    use_vsync: bool,
+    use_bloom: bool,
+    anisotropic_level: f32,
+    volume: f32,
+}
+
+#[derive(Resource)]
+struct Time {
+    start_time: f32,
+    time: f32,
+    last_time: f32,
+    dt: f32,
+}
+
+#[derive(Resource)]
+struct ActionMap {
+    action_map: control::ActionMap,
+}
+
+#[derive(Resource)]
+struct AudioLayers {
+    stream: OutputStream,
+    harp: Sink,
+    pad: Sink,
+    bass: Sink,
+    drums: Sink,
+}
+
+#[derive(Component)]
+struct Player {
+    pos: Vec3,
+    hrot: f32,
+    vrot: f32,
+    current_room: usize,
+}
+
+#[derive(Resource)]
+struct PortalWorld {
+    phys_world: nova::World,
 }
 
 fn main() {
     // Load config
 
-    let config = &YamlLoader::load_from_str(
-        fs::read_to_string("assets/config.yaml")
-            .expect("Couldn't read 'assets/config.yaml'")
-            .as_str(),
-    )
-    .expect("Failed to load config: ")[0];
+    let config = {
+        let config = YamlLoader::load_from_str(
+            fs::read_to_string("assets/config.yaml")
+                .expect("Couldn't read 'assets/config.yaml'")
+                .as_str(),
+        )
+        .expect("Failed to load config: ")[0]
+            .clone();
 
-    let mut asset_loader = AssetLoader::new(&config["paths"]).expect("Couldn't start asset loader");
+        Config {
+            use_msaa: config["graphics"]["msaa"].as_bool().unwrap_or(true),
+            anisotropic_level: config["graphics"]["anisotropic_level"]
+                .as_f64()
+                .unwrap_or(8.0) as f32,
+            use_vsync: config["graphics"]["vsync"].as_bool().unwrap_or(true),
+            use_bloom: config["graphics"]["bloom"].as_bool().unwrap_or(true),
+            volume: config["audio"]["volume"].as_f64().unwrap_or(1.0) as f32,
+            config: config.clone(),
+        }
+    };
 
-    let mut window_width = config["window"]["width"].as_i64().unwrap_or(512) as i32;
-    let mut window_height = config["window"]["height"].as_i64().unwrap_or(512) as i32;
-
-    let use_msaa = config["graphics"]["msaa"].as_bool().unwrap_or(true);
-    let anisotropic_level = config["graphics"]["anisotropic_level"]
-        .as_f64()
-        .unwrap_or(8.0) as f32;
-    let use_vsync = config["graphics"]["vsync"].as_bool().unwrap_or(true);
-    let use_bloom = config["graphics"]["bloom"].as_bool().unwrap_or(true);
-
-    let volume = config["audio"]["volume"].as_f64().unwrap_or(1.0) as f32;
-
-    let action_map = ActionMap::new(&config["keyconfig"]).unwrap();
+    let window_width = config.config["window"]["width"].as_i64().unwrap_or(512) as i32;
+    let window_height = config.config["window"]["height"].as_i64().unwrap_or(512) as i32;
 
     // Set up window
 
@@ -275,11 +446,11 @@ fn main() {
         ]);
     }
 
-    if config["focus_on_start"].as_bool().unwrap_or(true) {
+    if config.config["focus_on_start"].as_bool().unwrap_or(true) {
         window.focus();
     }
 
-    if use_vsync {
+    if config.use_vsync {
         glfw.set_swap_interval(glfw::SwapInterval::Sync(1));
     }
 
@@ -289,35 +460,74 @@ fn main() {
 
     snow::set_clear_color(Vec3::ZERO); //WORLD_LIGHT);
 
-    let cube = formation::Model::gen_cube(true).expect("Could not generate cube");
-    let ghost_cube = formation::Model::gen_cube(false).expect("Could not generate cube");
     let plane = formation::Model::gen_plane(true).expect("Could not generate plane");
+    let portal_model =
+        formation::Model::gen_portal_surface(true).expect("Could not generate portal model");
     let unit_line = formation::Model::gen_line().expect("Could not generate line");
 
-    // Load model
-    let models = asset_loader
-        .load_models(&config["models"])
-        .expect("Could not load models");
+    let assets = {
+        let mut asset_loader =
+            AssetLoader::new(&config.config["paths"]).expect("Couldn't start asset loader");
+        // Load model
+        let models = asset_loader
+            .load_models(&config.config["models"])
+            .expect("Could not load models");
 
-    let model = &models["shadow"];
-    let model2 = &models["lab_001"];
-    let model3 = &models["mansion_001"];
+        // Load texture
 
-    let room_list: Vec<String> = config["rooms"]
+        let textures = asset_loader
+            .load_textures(&config.config["textures"], config.anisotropic_level)
+            .expect("Could not load textures");
+
+        // Shaders
+
+        let shaders = asset_loader
+            .load_shaders(&config.config["shaders"])
+            .expect("Couldn't load shaders.");
+
+        Assets {
+            asset_loader,
+            models,
+            textures,
+            shaders,
+        }
+    };
+
+    let program = &assets.shaders["program"];
+    let framebuffer_program = &assets.shaders["framebuffer_program"];
+    let lightpass_program = &assets.shaders["lightpass_program"];
+    let finalpass_program = &assets.shaders["finalpass_program"];
+    let portal_pushback_program = &assets.shaders["portal_pushback_program"];
+    let unlit_program = &assets.shaders["unlit_program"];
+    let post_process_add_program = &assets.shaders["post_process_add_program"];
+    let post_process_blur_program = &assets.shaders["post_process_blur_program"];
+    let post_process_exposure_program = &assets.shaders["post_process_exposure_program"];
+    let debug_program = &assets.shaders["debug_program"];
+    let debug_lines_program = &assets.shaders["debug_lines_program"];
+
+    let white_pixel_texture = &assets.textures["Pixel"];
+
+    let room_list: Vec<String> = config.config["rooms"]
         .as_vec()
         .expect("Room list is not formatted correctly")
         .iter()
         .filter(|r| r.as_str().is_some())
         .map(|r| r.as_str().unwrap().to_owned())
         .collect();
-    let initial_room = config["initial_room"]
+    let initial_room = config.config["initial_room"]
         .as_str()
-        .expect("Initial room not formatted correctly");
+        .expect("Initial room not formatted correctly")
+        .to_owned();
+    let spawnable_rooms: Vec<&String> = room_list
+        .iter()
+        .filter(|room| room.as_str() != initial_room)
+        .collect();
+    println!("Spawnable rooms: {:?}", spawnable_rooms);
 
     let mut room_map = HashMap::new();
 
-    for room in room_list {
-        match RoomPrefab::from_file(&format!("assets/rooms/{}.yaml", room), &models) {
+    for room in &room_list {
+        match RoomPrefab::from_file(&format!("assets/rooms/{}.yaml", room)) {
             Ok(room_prefab) => {
                 room_map.entry(room).insert_entry(room_prefab);
             }
@@ -332,103 +542,93 @@ fn main() {
         glLineWidth(2.0);
     }
 
-    // Load texture
-
-    let textures = asset_loader
-        .load_textures(&config["textures"], anisotropic_level)
-        .expect("Could not load textures");
-
-    let texture2 = &textures["Skysoul"];
-    let texture3 = &textures["Noise"];
-    let white_pixel_texture = &textures["Pixel"];
-
     // Create framebuffers
 
-    let gbuffer_layers = 4;
+    let framebuffers = {
+        let gbuffer_layers = 4;
 
-    // Effects framebuffers
-    let mut effects_fbo_a =
-        snow::Framebuffer::new(window_width, window_height, 1, false, true, false, true)
-            .expect("Couldn't create framebuffer");
-    let mut effects_fbo_b =
-        snow::Framebuffer::new(window_width, window_height, 1, false, true, false, true)
-            .expect("Couldn't create framebuffer");
-    let mut effects_fbo_c =
-        snow::Framebuffer::new(window_width, window_height, 1, false, true, false, true)
-            .expect("Couldn't create framebuffer");
+        // Effects framebuffers
+        let effects_fbo_a =
+            snow::Framebuffer::new(window_width, window_height, 1, false, true, false, true)
+                .expect("Couldn't create framebuffer");
+        let effects_fbo_b =
+            snow::Framebuffer::new(window_width, window_height, 1, false, true, false, true)
+                .expect("Couldn't create framebuffer");
+        let effects_fbo_c =
+            snow::Framebuffer::new(window_width, window_height, 1, false, true, false, true)
+                .expect("Couldn't create framebuffer");
 
-    // GBuffer
-    let mut fbo = snow::Framebuffer::new(
-        window_width,
-        window_height,
-        gbuffer_layers,
-        false,
-        true,
-        true,
-        true,
-    )
-    .expect("Couldn't create framebuffer");
-
-    // MSAA framebuffer
-    let mut m_fbo = if use_msaa {
-        let m_fbo = snow::Framebuffer::new(
+        // GBuffer
+        let fbo = snow::Framebuffer::new(
             window_width,
             window_height,
             gbuffer_layers,
+            false,
             true,
             true,
             true,
-            true,
-        );
-        if m_fbo.is_ok() {
-            Some(m_fbo.unwrap())
+        )
+        .expect("Couldn't create framebuffer");
+
+        // MSAA framebuffer
+        let m_fbo = if config.use_msaa {
+            let m_fbo = snow::Framebuffer::new(
+                window_width,
+                window_height,
+                gbuffer_layers,
+                true,
+                true,
+                true,
+                true,
+            );
+            if m_fbo.is_ok() {
+                Some(m_fbo.unwrap())
+            } else {
+                None
+            }
         } else {
             None
+        };
+
+        Framebuffers {
+            main_fbo: fbo,
+            multi_fbo: m_fbo,
+            effects_fbos: [effects_fbo_a, effects_fbo_b, effects_fbo_c],
         }
-    } else {
-        None
     };
 
     snow::Framebuffer::unbind(snow::FramebufferBind::Normal);
 
-    // Shaders
-
-    let shaders = asset_loader
-        .load_shaders(&config["shaders"])
-        .expect("Couldn't load shaders.");
-
-    let program = &shaders["program"];
-    let framebuffer_program = &shaders["framebuffer_program"];
-    let lightpass_program = &shaders["lightpass_program"];
-    let finalpass_program = &shaders["finalpass_program"];
-    let portal_pushback_program = &shaders["portal_pushback_program"];
-    let unlit_program = &shaders["unlit_program"];
-    let post_process_add_program = &shaders["post_process_add_program"];
-    let post_process_blur_program = &shaders["post_process_blur_program"];
-    let post_process_exposure_program = &shaders["post_process_exposure_program"];
-    let debug_program = &shaders["debug_program"];
-    let debug_lines_program = &shaders["debug_lines_program"];
-
     // Load audio
 
-    let stream_handle =
-        rodio::OutputStreamBuilder::open_default_stream().expect("Couldn't open audio stream");
-    let sink_harp = rodio::Sink::connect_new(&stream_handle.mixer());
-    let sink_pad = rodio::Sink::connect_new(&stream_handle.mixer());
-    let sink_bass = rodio::Sink::connect_new(&stream_handle.mixer());
-    let sink_drum = rodio::Sink::connect_new(&stream_handle.mixer());
-    sink_harp.set_volume(volume);
-    sink_pad.set_volume(volume);
-    sink_bass.set_volume(0.0);
-    sink_drum.set_volume(0.0);
-    let music_harp_file = File::open("assets/audio/SFail_Harp.mp3").unwrap();
-    let music_pad_file = File::open("assets/audio/SFail_Pad.mp3").unwrap();
-    let music_bass_file = File::open("assets/audio/SFail_Bass.mp3").unwrap();
-    let music_drum_file = File::open("assets/audio/SFail_Drum.mp3").unwrap();
-    sink_harp.append(rodio::Decoder::new_looped(music_harp_file).unwrap());
-    sink_pad.append(rodio::Decoder::new_looped(music_pad_file).unwrap());
-    sink_bass.append(rodio::Decoder::new_looped(music_bass_file).unwrap());
-    sink_drum.append(rodio::Decoder::new_looped(music_drum_file).unwrap());
+    let audio_layers = {
+        let stream_handle =
+            rodio::OutputStreamBuilder::open_default_stream().expect("Couldn't open audio stream");
+        let sink_harp = rodio::Sink::connect_new(&stream_handle.mixer());
+        let sink_pad = rodio::Sink::connect_new(&stream_handle.mixer());
+        let sink_bass = rodio::Sink::connect_new(&stream_handle.mixer());
+        let sink_drum = rodio::Sink::connect_new(&stream_handle.mixer());
+        sink_harp.set_volume(config.volume);
+        sink_pad.set_volume(config.volume);
+        sink_bass.set_volume(0.0);
+        sink_drum.set_volume(0.0);
+        let music_harp_file = File::open("assets/audio/SFail_Harp.mp3").unwrap();
+        let music_pad_file = File::open("assets/audio/SFail_Pad.mp3").unwrap();
+        let music_bass_file = File::open("assets/audio/SFail_Bass.mp3").unwrap();
+        let music_drum_file = File::open("assets/audio/SFail_Drum.mp3").unwrap();
+        sink_harp.append(rodio::Decoder::new_looped(music_harp_file).unwrap());
+        sink_pad.append(rodio::Decoder::new_looped(music_pad_file).unwrap());
+        sink_bass.append(rodio::Decoder::new_looped(music_bass_file).unwrap());
+        sink_drum.append(rodio::Decoder::new_looped(music_drum_file).unwrap());
+
+        AudioLayers {
+            stream: stream_handle,
+            harp: sink_harp,
+            pad: sink_pad,
+            bass: sink_bass,
+            drums: sink_drum,
+        }
+    };
 
     // Color palette
     let level1_mult = 0.6;
@@ -453,24 +653,8 @@ fn main() {
         Vec3::new(1.0, 1.0, 1.0) * level2_mult + Vec3::splat(level2_shift),
     ];
 
-    // Light data
-    const NUM_LIGHTS: usize = 10;
-    let mut light_data = [(0.0, 0.0); NUM_LIGHTS];
-
-    let mut rng = rand::rng();
-    let orbit_radius = 2.5;
-    let orbit_rate = 0.3;
-    let wobble_size = 0.9;
-    let wobble_rate = 2.0;
-
-    for i in 0..NUM_LIGHTS {
-        let phase = f32::consts::PI * 2.0 * i as f32 / (orbit_rate * NUM_LIGHTS as f32);
-        let random = rng.random_range(0.5..2.5);
-        light_data[i] = (phase, random);
-    }
-
     // Define rooms
-    let mut phys_world = nova::World::new(&plane);
+    let mut phys_world = nova::World::new();
 
     let main_program_common = |view, projection, clip_plane: ClipPlane| {
         // TODO: Work out a more efficient way to handle this (probably uniform buffer objects, maybe paired with a program manager)
@@ -523,309 +707,64 @@ fn main() {
         plane.bind_and_draw();
     };
 
+    let object_shader_callbacks = [draw_main_shader];
+    let light_shader_callbacks = [point_light_shader];
+
     const _ALBEDO_COL_MAT: usize = 0;
-    const EMIT_COL_MAT: usize = 1;
-
-    let floor_object = phys_world.add_object(Object {
-        transform: Transform {
-            position: Vec3::new(0.0, -1.5, 0.0),
-            rotation: Quat::IDENTITY,
-        },
-        scale: Vec3::splat(3.0),
-        model: &plane,
-        materials: vec![
-            Material::Color(Vec3::new(0.3, 0.3, 0.2), "objColor".to_string()),
-            Material::Color(Vec3::ZERO, "emitColor".to_string()),
-            Material::Texture(&texture3, "albedoTexture".to_string()),
-        ],
-        callback: draw_main_shader,
-        visibile: true,
-    });
-
-    let main_model_object = phys_world.add_object(Object {
-        transform: Transform {
-            position: Vec3::new(-1.0, 0.0, 0.0),
-            rotation: Quat::IDENTITY,
-        },
-        scale: Vec3::splat(0.5),
-        model: &model,
-        materials: vec![
-            Material::Color(Vec3::new(0.9, 0.8, 0.7), "objColor".to_string()),
-            Material::Color(Vec3::ZERO, "emitColor".to_string()),
-            Material::Texture(&texture3, "albedoTexture".to_string()),
-        ],
-        callback: draw_main_shader,
-        visibile: true,
-    });
-
-    let main_model_object2 = phys_world.add_object(Object {
-        transform: Transform {
-            position: Vec3::new(-1.0, -3.0, 0.0),
-            rotation: Quat::IDENTITY,
-        },
-        scale: Vec3::splat(0.5),
-        model: &model2,
-        materials: vec![
-            Material::Color(Vec3::new(0.9, 0.8, 0.7), "objColor".to_string()),
-            Material::Color(Vec3::ZERO, "emitColor".to_string()),
-            Material::Texture(&texture3, "albedoTexture".to_string()),
-        ],
-        callback: draw_main_shader,
-        visibile: true,
-    });
-
-    let main_model_object3 = phys_world.add_object(Object {
-        transform: Transform {
-            position: Vec3::new(-1.0, -3.0, 0.0),
-            rotation: Quat::IDENTITY,
-        },
-        scale: Vec3::splat(0.5),
-        model: &model3,
-        materials: vec![
-            Material::Color(Vec3::new(0.9, 0.8, 0.7), "objColor".to_string()),
-            Material::Color(Vec3::ZERO, "emitColor".to_string()),
-            Material::Texture(&texture2, "albedoTexture".to_string()),
-        ],
-        callback: draw_main_shader,
-        visibile: true,
-    });
-
-    let room_bounds = AABB::new(Vec3::new(-3.0, -1.5, -3.0), Vec3::new(3.0, 4.5, 3.0));
+    const _EMIT_COL_MAT: usize = 1;
 
     let initial_room_prefab = room_map
-        .get(initial_room)
+        .get(&initial_room)
         .expect(&format!("The room {} is not loaded", initial_room));
-    spawn_room(
-        &initial_room_prefab,
+
+    let mut spawned_rooms = Vec::new();
+    let mut rng = rng();
+    let init_room = spawn_room(&initial_room_prefab, &mut phys_world, &assets.models);
+    assert!(
+        spawned_rooms.len() == init_room.room_id,
+        "Expected room id to match spawned room length: {}, {}",
+        spawned_rooms.len(),
+        init_room.room_id
+    );
+    spawned_rooms.push(init_room);
+    ensure_room_filled(
+        &mut spawned_rooms,
+        0,
+        &mut rng,
         &mut phys_world,
-        draw_main_shader,
-        point_light_shader,
-        &models,
+        &spawnable_rooms,
+        &room_map,
+        &mut |room_def, phys_world| spawn_room(room_def, phys_world, &assets.models),
     );
-
-    /*let room1 = phys_world.add_room(Room {
-        callback_id: 0,
-        bounds: room_bounds.clone(),
-        objects: room1_objs,
-        lights: lights[0].iter().map(|light| *light).collect(),
-        portals: Vec::new(),
-    });
-
-    let room2 = phys_world.add_room(Room {
-        callback_id: 0,
-        bounds: room_bounds.clone(),
-        objects: room2_objs,
-        lights: lights[1].iter().map(|light| *light).collect(),
-        portals: Vec::new(),
-    });
-
-    let room3 = phys_world.add_room(Room {
-        callback_id: 0,
-        bounds: room_bounds.clone(),
-        objects: room3_objs,
-        lights: lights[2].iter().map(|light| *light).collect(),
-        portals: Vec::new(),
-    });
-
-    let portal_size = Vec2::new(4.0, 6.0);
-    phys_world.add_portals(
-        room1,
-        Transform {
-            position: Vec3::new(3.0, 1.5, 0.0),
-            rotation: Quat::from_euler(
-                glam::EulerRot::ZYX,
-                0.0,
-                -f32::consts::PI / 2.0,
-                f32::consts::PI / 2.0,
-            ),
-        },
-        room2,
-        Transform {
-            position: Vec3::new(0.0, 1.5, -3.0),
-            rotation: Quat::from_euler(glam::EulerRot::ZYX, 0.0, 0.0, f32::consts::PI / 2.0),
-        },
-        portal_size,
-    );
-    phys_world.add_portals(
-        room2,
-        Transform {
-            position: Vec3::new(3.0, 1.5, 0.0),
-            rotation: Quat::from_euler(
-                glam::EulerRot::ZYX,
-                0.0,
-                -f32::consts::PI / 2.0,
-                f32::consts::PI / 2.0,
-            ),
-        },
-        room3,
-        Transform {
-            position: Vec3::new(0.0, 1.5, 3.0),
-            rotation: Quat::from_euler(
-                glam::EulerRot::ZYX,
-                0.0,
-                f32::consts::PI,
-                f32::consts::PI / 2.0,
-            ),
-        },
-        portal_size,
-    );
-    phys_world.add_portals(
-        room3,
-        Transform {
-            position: Vec3::new(3.0, 1.5, 0.0),
-            rotation: Quat::from_euler(
-                glam::EulerRot::ZYX,
-                0.0,
-                -f32::consts::PI / 2.0,
-                f32::consts::PI / 2.0,
-            ),
-        },
-        room1,
-        Transform {
-            position: Vec3::new(-3.0, 1.5, 0.0),
-            rotation: Quat::from_euler(
-                glam::EulerRot::ZYX,
-                0.0,
-                f32::consts::PI / 2.0,
-                f32::consts::PI / 2.0,
-            ),
-        },
-        portal_size,
-    );
-    phys_world.add_portals(
-        room2,
-        Transform {
-            position: Vec3::new(0.0, 1.5, 3.0),
-            rotation: Quat::from_euler(
-                glam::EulerRot::ZYX,
-                0.0,
-                f32::consts::PI,
-                f32::consts::PI / 2.0,
-            ),
-        },
-        room3,
-        Transform {
-            position: Vec3::new(0.0, 1.5, -3.0),
-            rotation: Quat::from_euler(glam::EulerRot::ZYX, 0.0, 0.0, f32::consts::PI / 2.0),
-        },
-        portal_size,
-    );*/
 
     // Set up game state
 
-    #[derive(Component)]
-    struct Score {
-        score: f32,
+    fn update_audio(time: Res<Time>, config: Res<Config>, audio_layers: Res<AudioLayers>) {
+        let runtime = time.time - time.start_time;
+        let intensity = -(runtime / 10.0).cos() * 0.5 + 0.5;
+        let violence = (-(runtime / 30.0 - f32::consts::PI).cos() * 0.5 + 0.5) * intensity;
+        audio_layers.bass.set_volume(intensity * config.volume);
+        audio_layers.drums.set_volume(violence * config.volume);
     }
 
-    fn score_update(mut query: Query<&mut Score>) {
-        for mut score in &mut query {
-            score.score += 1.0;
-            println!("Score: {}", score.score)
-        }
+    fn update_time(mut time: ResMut<Time>) {
+        time.dt = time.time - time.last_time;
+        time.last_time = time.time;
     }
 
-    let mut world = World::new();
-
-    world.spawn(Score { score: 0.0 });
-
-    let mut schedule = Schedule::default();
-
-    schedule.add_systems(score_update);
-
-    let mut cam_pos = Vec3::new(0.0, 4.5, 12.0);
-    let mut cam_hrot: f32 = 0.0;
-    let mut cam_vrot: f32 = -0.3;
-
-    let mut current_room = 0;
-
-    let mut cube_pos = Vec3::ZERO;
-
-    let mut time = glfw.get_time() as f32;
-    let start_time = time;
-
-    let mut last_cursor = Vec2::ZERO;
-    let mut mouse_captured = false;
-
-    let mut was_debug_pressed = false;
-    let mut debug_state = 0;
-
-    while !window.should_close() {
-        // Calculate delta time
-
-        let new_time = glfw.get_time() as f32;
-        let dt = new_time - time;
-        time = new_time;
-
-        // Handle input
-
-        glfw.poll_events();
-        for (_, event) in glfw::flush_messages(&events) {
-            //println!("{:?}", event);
-            match event {
-                glfw::WindowEvent::CursorPos(x, y) => {
-                    let cursor = Vec2::new(x as f32, y as f32);
-                    if mouse_captured {
-                        cam_hrot -= (cursor.x - last_cursor.x) * LOOK_X_SENS * dt;
-                        cam_vrot -= (cursor.y - last_cursor.y) * LOOK_Y_SENS * dt;
-
-                        if cam_hrot > PI * 2.0 {
-                            cam_hrot -= PI * 2.0;
-                        }
-                        if cam_hrot < -PI * 2.0 {
-                            cam_hrot += PI * 2.0;
-                        }
-                        cam_vrot = cam_vrot.clamp(-PI / 2.0, PI / 2.0);
-                    }
-                    last_cursor = cursor;
-                }
-                glfw::WindowEvent::MouseButton(button, Action::Press, _) => match button {
-                    glfw::MouseButton::Button1 => {
-                        mouse_captured = true;
-                        window.set_cursor_mode(glfw::CursorMode::Disabled);
-                        window.set_title(MESSAGE_RELEASE);
-                    }
-                    glfw::MouseButton::Button2 => {
-                        mouse_captured = false;
-                        window.set_cursor_mode(glfw::CursorMode::Normal);
-                        window.set_title(MESSAGE_FOCUS);
-                    }
-                    _ => {}
-                },
-                glfw::WindowEvent::FramebufferSize(w, h) => {
-                    window_width = w;
-                    window_height = h;
-                    snow::set_viewport(0, 0, w, h);
-                    if let Some(m_fbo) = m_fbo.as_mut() {
-                        m_fbo.regen(w, h).expect("Failed to regen framebuffer");
-                    }
-                    fbo.regen(w, h).expect("Failed to regen framebuffer");
-                    effects_fbo_a
-                        .regen(w, h)
-                        .expect("Failed to regen framebuffer");
-                    effects_fbo_b
-                        .regen(w, h)
-                        .expect("Failed to regen framebuffer");
-                    effects_fbo_c
-                        .regen(w, h)
-                        .expect("Failed to regen framebuffer");
-                }
-                _ => {}
-            }
-        }
-
-        //schedule.run(&mut world);
-
-        if action_map.check_action(InputAction::Quit, &window) {
-            window.set_should_close(true)
-        }
-
-        let mut cam_forward = Vec3::new(-cam_hrot.sin(), 0.0, -cam_hrot.cos());
+    fn update_player_move(
+        mut cam: Single<&mut Player>,
+        window_info: Res<WindowInfo>,
+        action_map: Res<ActionMap>,
+        phys_world: Res<PortalWorld>,
+        time: Res<Time>,
+    ) {
+        let mut cam_forward = Vec3::new(-cam.hrot.sin(), 0.0, -cam.hrot.cos());
         let mut cam_side = cam_forward.cross(Vec3::Y);
-        let mut cam_view = Vec3::new(0.0, cam_vrot.sin(), 0.0) + cam_vrot.cos() * cam_forward;
+        let mut cam_view = Vec3::new(0.0, cam.vrot.sin(), 0.0) + cam.vrot.cos() * cam_forward;
         let mut cam_up = cam_side.cross(cam_view);
 
-        let input_vec = action_map.get_vec3(
+        let input_vec = action_map.action_map.get_vec3(
             &[
                 InputAction::Right,
                 InputAction::Left,
@@ -834,123 +773,252 @@ fn main() {
                 InputAction::Forward,
                 InputAction::Backward,
             ],
-            &window,
+            &window_info.window,
         );
 
-        let last_pos = cam_pos;
+        let last_pos = cam.pos;
 
-        if !action_map.check_action(InputAction::CubeMod, &window) {
-            let move_vec = cam_side * input_vec.x + Vec3::Y * input_vec.y + cam_view * input_vec.z;
+        let move_vec = cam_side * input_vec.x + Vec3::Y * input_vec.y + cam_view * input_vec.z;
 
-            if let Some(move_vec) = move_vec.try_normalize() {
-                cam_pos += move_vec * MOVE_SPEED * dt;
-            }
-        } else {
-            let input_vec = Vec3::new(input_vec.x, input_vec.y, -input_vec.z);
-            cube_pos += input_vec * MOVE_SPEED * dt;
+        if let Some(move_vec) = move_vec.try_normalize() {
+            cam.pos += move_vec * MOVE_SPEED * time.dt;
         }
-
-        let is_debug_pressed = action_map.check_action(InputAction::Debug, &window);
-        if was_debug_pressed != is_debug_pressed && is_debug_pressed {
-            debug_state = (debug_state + 1) % 4;
-        }
-        was_debug_pressed = is_debug_pressed;
 
         // Handle physics
-        for portal in &phys_world.rooms[current_room].portals {
+        for portal in &phys_world.phys_world.rooms[cam.current_room].portals {
             let portal_quad = Portal::get_world_quad(&portal.transform, portal.size);
-            if let Some(move_vec) = (cam_pos - last_pos).try_normalize() {
+            if let Some(move_vec) = (cam.pos - last_pos).try_normalize() {
                 if Ray::new(last_pos - move_vec * 0.1, move_vec)
                     .unwrap()
                     .vs_quad(&portal_quad)
                     .is_some()
                 {
                     if portal_quad.is_in_front(last_pos /*- move_vec * 0.1*/)
-                        && !portal_quad.is_in_front(cam_pos /*+ move_vec * 0.1*/)
+                        && !portal_quad.is_in_front(cam.pos /*+ move_vec * 0.1*/)
                     {
-                        current_room = portal.target_room;
-                        let target_portal =
-                            &phys_world.rooms[portal.target_room].portals[portal.target_portal];
+                        cam.current_room = portal.target_room;
+                        let target_portal = &phys_world.phys_world.rooms[portal.target_room]
+                            .portals[portal.target_portal];
                         let portal_move = calc_portals(
                             &Transform {
-                                position: cam_pos,
+                                position: cam.pos,
                                 rotation: Quat::IDENTITY,
                             },
                             &portal.transform,
                             &target_portal.transform,
                         );
-                        cam_pos = portal_move.position;
+                        cam.pos = portal_move.position;
                         let rotated_axis = portal_move.rotation.mul_vec3(Vec3::X);
-                        cam_hrot -= rotated_axis.z.atan2(rotated_axis.x);
+                        cam.hrot -= rotated_axis.z.atan2(rotated_axis.x);
 
-                        cam_forward = Vec3::new(-cam_hrot.sin(), 0.0, -cam_hrot.cos());
+                        cam_forward = Vec3::new(-cam.hrot.sin(), 0.0, -cam.hrot.cos());
                         cam_side = cam_forward.cross(Vec3::Y);
                         cam_view =
-                            Vec3::new(0.0, cam_vrot.sin(), 0.0) + cam_vrot.cos() * cam_forward;
+                            Vec3::new(0.0, cam.vrot.sin(), 0.0) + cam.vrot.cos() * cam_forward;
                         cam_up = cam_side.cross(cam_view);
                         break;
                     }
                 }
             }
         }
+    }
 
-        // Handle animation
+    fn handle_window_events(
+        mut window_info: ResMut<WindowInfo>,
+        window_events: Res<WindowEvents>,
+        action_map: Res<ActionMap>,
+        mut framebuffers: ResMut<Framebuffers>,
+        time: Res<Time>,
+        mut cam: Single<&mut Player>,
+    ) {
+        for event in &window_events.events {
+            match event {
+                glfw::WindowEvent::CursorPos(x, y) => {
+                    let cursor = Vec2::new(*x as f32, *y as f32);
+                    if window_info.mouse_captured {
+                        cam.hrot -= (cursor.x - window_info.last_cursor.x) * LOOK_X_SENS * time.dt;
+                        cam.vrot -= (cursor.y - window_info.last_cursor.y) * LOOK_Y_SENS * time.dt;
 
-        {
-            let main_model_rot = PI * time * 0.1;
-            let main_model_object = &mut phys_world.objects[main_model_object];
-            main_model_object.transform.rotation = Quat::from_rotation_y(main_model_rot);
-            /*
-            let main_model_object2 = &mut phys_world.objects[main_model_object2];
-            main_model_object2.transform.rotation = Quat::from_rotation_x(main_model_rot * 1.5);
-
-            let main_model_object3 = &mut phys_world.objects[main_model_object3];
-            main_model_object3.transform.position = Vec3::new(
-                (PI * -time * 0.1).cos() * 2.0,
-                (PI * time * 0.3).sin() * 0.3,
-                (PI * -time * 0.1).sin() * 2.0,
-            );
-            main_model_object3.transform.rotation = Quat::from_rotation_y(main_model_rot * 3.0);
-            */
+                        if cam.hrot > PI * 2.0 {
+                            cam.hrot -= PI * 2.0;
+                        }
+                        if cam.hrot < -PI * 2.0 {
+                            cam.hrot += PI * 2.0;
+                        }
+                        cam.vrot = cam.vrot.clamp(-PI / 2.0, PI / 2.0);
+                    }
+                    window_info.last_cursor = cursor;
+                }
+                glfw::WindowEvent::MouseButton(button, Action::Press, _) => match button {
+                    glfw::MouseButton::Button1 => {
+                        window_info.mouse_captured = true;
+                        window_info
+                            .window
+                            .set_cursor_mode(glfw::CursorMode::Disabled);
+                        window_info.window.set_title(MESSAGE_RELEASE);
+                    }
+                    glfw::MouseButton::Button2 => {
+                        window_info.mouse_captured = false;
+                        window_info.window.set_cursor_mode(glfw::CursorMode::Normal);
+                        window_info.window.set_title(MESSAGE_FOCUS);
+                    }
+                    _ => {}
+                },
+                glfw::WindowEvent::FramebufferSize(w, h) => {
+                    window_info.width = *w;
+                    window_info.height = *h;
+                    snow::set_viewport(0, 0, window_info.width, window_info.height);
+                    if let Some(m_fbo) = framebuffers.multi_fbo.as_mut() {
+                        m_fbo
+                            .regen(window_info.width, window_info.height)
+                            .expect("Failed to regen framebuffer");
+                    }
+                    framebuffers
+                        .main_fbo
+                        .regen(window_info.width, window_info.height)
+                        .expect("Failed to regen framebuffer");
+                    for framebuffer in &mut framebuffers.effects_fbos {
+                        framebuffer
+                            .regen(window_info.width, window_info.height)
+                            .expect("Failed to regen framebuffer");
+                    }
+                }
+                _ => {}
+            }
         }
 
-        /*for j in 0..NUM_ROOMS {
-            for (i, (light_pos, light_col)) in light_data
-                .iter()
-                .map(|(phase, rate)| (light_data_calc)(*phase, *rate, time))
-                .enumerate()
-            {
-                let mut light_col = light_col;
-                if let Some(color_warp) = &color_warps[j] {
-                    light_col = (color_warp)(&light_col);
-                }
-                let light_obj = &mut phys_world.objects[light_objects[j][i]];
-                light_obj.transform.position = light_pos;
-                match &mut light_obj.materials[EMIT_COL_MAT] {
-                    Material::Color(color, _) => *color = light_col,
-                    _ => {}
-                };
+        if action_map
+            .action_map
+            .check_action(InputAction::Quit, &window_info.window)
+        {
+            window_info.window.set_should_close(true)
+        }
+    }
 
-                let light = &mut phys_world.lights[phys_world.rooms[j].lights[i]];
-                light.position = light_pos;
-                light.color = light_col;
-            }
+    let mut world = World::new();
+
+    let time = glfw.get_time() as f32;
+    world.insert_resource(Time {
+        time,
+        start_time: time,
+        last_time: time,
+        dt: 0.0,
+    });
+    world.insert_resource(config.clone());
+    world.insert_resource(audio_layers);
+    //world.insert_resource(assets);
+    world.insert_resource(framebuffers);
+    world.insert_resource(WindowInfo {
+        window,
+        mouse_captured: false,
+        last_cursor: Vec2::ZERO,
+        width: window_width,
+        height: window_height,
+    });
+    world.insert_resource(WindowEvents { events: Vec::new() });
+    world.insert_resource(ActionMap {
+        action_map: control::ActionMap::new(&config.config["keyconfig"]).unwrap(),
+    });
+    world.insert_resource(PortalWorld { phys_world });
+
+    //world.spawn(Score { score: 0.0 });
+
+    let camera_ent = world
+        .spawn(Player {
+            pos: Vec3::new(0.0, 4.5, 12.0),
+            hrot: 0.0,
+            vrot: -0.3,
+            current_room: 0,
+        })
+        .id();
+
+    let mut pre_input_sched = Schedule::default();
+    let mut schedule = Schedule::default();
+
+    pre_input_sched.add_systems(update_time);
+    schedule
+        .add_systems(handle_window_events)
+        .add_systems(update_player_move)
+        .add_systems(update_audio);
+
+    /*let mut spawn_room_callback = |room_def| {
+        /*spawn_room(
+            room_def,
+            &mut phys_world,
+            draw_main_shader,
+            point_light_shader,
+            &models,
+        )*/
+        RoomTracker {
+            room_id: 0,
+            attachments: Vec::new(),
+        }
+    };
+
+    ensure_room_filled(
+        &mut spawned_rooms,
+        current_room,
+        &mut rng,
+        &mut phys_world,
+        &spawnable_rooms,
+        &room_map,
+        &mut spawn_room_callback,
+    );*/
+
+    let mut was_debug_pressed = false;
+    let mut debug_state = 0;
+
+    while !world
+        .get_resource::<WindowInfo>()
+        .unwrap()
+        .window
+        .should_close()
+    {
+        let mut time = world.get_resource_mut::<Time>().unwrap();
+        time.time = glfw.get_time() as f32;
+
+        pre_input_sched.run(&mut world);
+
+        let dt = world.get_resource::<Time>().unwrap().dt;
+
+        glfw.poll_events();
+        let mut window_events = world.get_resource_mut::<WindowEvents>().unwrap();
+        window_events.events.clear();
+        for (_, event) in glfw::flush_messages(&events) {
+            window_events.events.push(event);
+        }
+
+        schedule.run(&mut world);
+
+        /*
+               let is_debug_pressed = action_map
+                   .action_map
+                   .check_action(InputAction::Debug, &window);
+               if was_debug_pressed != is_debug_pressed && is_debug_pressed {
+                   debug_state = (debug_state + 1) % 4;
+               }
+               was_debug_pressed = is_debug_pressed;
+        */
+
+        /*{
+            spawn_room(
+                &room_map[&String::from("core")],
+                &mut phys_world,
+                draw_main_shader,
+                point_light_shader,
+                &assets.models,
+            );
         }*/
-
-        // Handle audio
-
-        let runtime = time - start_time;
-        let intensity = -(runtime / 10.0).cos() * 0.5 + 0.5;
-        let violence = (-(runtime / 30.0 - f32::consts::PI).cos() * 0.5 + 0.5) * intensity;
-        sink_bass.set_volume(intensity * volume);
-        sink_drum.set_volume(violence * volume);
+        //ensure_room_filled(&mut spawned_rooms, current_room, &mut rng, &mut phys_world);
 
         // Render scene
 
-        if let Some(m_fbo) = &m_fbo {
+        let framebuffers = &world.get_resource::<Framebuffers>().unwrap();
+        let phys_world = &world.get_resource::<PortalWorld>().unwrap().phys_world;
+        if let Some(m_fbo) = &framebuffers.multi_fbo {
             m_fbo.bind(snow::FramebufferBind::Normal);
         } else {
-            fbo.bind(snow::FramebufferBind::Normal);
+            framebuffers.main_fbo.bind(snow::FramebufferBind::Normal);
         }
         snow::set_viewport(0, 0, window_width, window_height);
         snow::clear(true, true, true);
@@ -958,8 +1026,17 @@ fn main() {
         let mut scene_debugs = Vec::new();
         let mut portal_debugs = Vec::new();
 
+        let cam = world.entity(camera_ent).get::<Player>().unwrap();
+
+        // TODO: Duplicated code
+        let cam_forward = Vec3::new(-cam.hrot.sin(), 0.0, -cam.hrot.cos());
+        let cam_side = cam_forward.cross(Vec3::Y);
+        let cam_view = Vec3::new(0.0, cam.vrot.sin(), 0.0) + cam.vrot.cos() * cam_forward;
+        let cam_up = cam_side.cross(cam_view);
+        // End duplicated code
+
         let camera = Camera {
-            position: cam_pos,
+            position: cam.pos,
             view: cam_view,
             up: cam_up,
             aspect_ratio: window_width as f32 / window_height as f32,
@@ -967,62 +1044,6 @@ fn main() {
             near: 0.02,
             far: 1000.0,
         };
-
-        // Handle raycasts
-
-        let floor_plane = Plane::new(Vec3::Y, -1.5).unwrap();
-        let ray = Ray::new(camera.position, camera.view).unwrap();
-
-        let plane_hit = ray.vs_plane(&floor_plane);
-
-        /*for i in 0..NUM_ROOMS {
-            let obj = &mut phys_world.objects[debug_objs[i][0]];
-            if plane_hit.is_some() && i == current_room {
-                let hit_point = camera.position + camera.view * plane_hit.unwrap();
-                obj.transform.position = hit_point;
-                obj.visibile = true;
-            } else {
-                obj.visibile = false;
-            }
-        }
-
-        let ray_hit = phys_world.cast_ray(current_room, ray);
-
-        for i in 0..NUM_ROOMS {
-            let obj = &mut phys_world.objects[debug_objs[i][1]];
-            if ray_hit
-                .as_ref()
-                .is_some_and(|ray_hit| i == ray_hit.hit_room)
-            {
-                obj.transform.position = ray_hit.as_ref().unwrap().hit_point
-                    + ray_hit.as_ref().unwrap().hit_normal * 0.1;
-                obj.visibile = true;
-            } else {
-                obj.visibile = false;
-            }
-        }*/
-
-        //let draw_debug_plane_3d = |position, normal, size, color| {};
-
-        let draw_debug_normal_3d = |origin: Vec3, direction: Vec3, length: f32, color: Vec3| {
-            let normal = direction.clone().normalize();
-            let verticality = normal.dot(Vec3::Y).abs();
-            let up_vec = if verticality > 0.8 { Vec3::X } else { Vec3::Y };
-            let z_axis = normal.cross(up_vec);
-            program.use_program();
-            let transform = Mat4::from_translation(origin)
-                * Mat4::from_mat3(Mat3::from_cols(normal, z_axis.cross(normal), z_axis))
-                * Mat4::from_scale(Vec3::splat(length));
-            program.set_mat4("transform", &transform);
-            program.set_vec3("objColor", &Vec3::splat(0.0));
-            program.set_vec3("emitColor", &color);
-
-            unit_line.bind_and_draw();
-        };
-
-        /*let draw_debug_plane_2d = |position, normal, size, color| {
-
-        };*/
 
         let draw_debug_normal_2d = |origin: Vec3, direction: Vec3, length: f32, color: Vec3| {
             let normal = direction.clone().normalize();
@@ -1050,7 +1071,13 @@ fn main() {
             for obj in &room.objects {
                 let obj = &phys_world.objects[*obj];
                 if obj.visibile {
-                    (obj.callback)(view, projection, world_shift, clip_plane, obj);
+                    (object_shader_callbacks[obj.callback_id])(
+                        view,
+                        projection,
+                        world_shift,
+                        clip_plane,
+                        obj,
+                    );
                 }
             }
 
@@ -1062,7 +1089,7 @@ fn main() {
         let draw_steps = build_portal_draw_steps(
             &camera,
             &phys_world.rooms,
-            current_room,
+            cam.current_room,
             7,
             &mut portal_debugs,
         );
@@ -1074,11 +1101,12 @@ fn main() {
             &portal_pushback_program,
             &vec![&draw_scene],
             &mut scene_debugs,
+            &portal_model,
         );
 
         // Blit from multisample
-        if let Some(m_fbo) = &m_fbo {
-            m_fbo.blit_to(&fbo);
+        if let Some(m_fbo) = &framebuffers.multi_fbo {
+            m_fbo.blit_to(&framebuffers.main_fbo);
         }
 
         // Draw framebuffer
@@ -1086,12 +1114,18 @@ fn main() {
         if debug_state <= 1 {
             //Lightpass
 
-            effects_fbo_a.bind(snow::FramebufferBind::Normal);
+            framebuffers.effects_fbos[0].bind(snow::FramebufferBind::Normal);
             snow::clear(true, true, true);
 
-            fbo.color[0].bind_to_slot(0).expect("Bad slot");
-            fbo.color[1].bind_to_slot(1).expect("Bad slot");
-            fbo.color[2].bind_to_slot(2).expect("Bad slot");
+            framebuffers.main_fbo.color[0]
+                .bind_to_slot(0)
+                .expect("Bad slot");
+            framebuffers.main_fbo.color[1]
+                .bind_to_slot(1)
+                .expect("Bad slot");
+            framebuffers.main_fbo.color[2]
+                .bind_to_slot(2)
+                .expect("Bad slot");
 
             unsafe {
                 glEnable(GL_BLEND);
@@ -1110,7 +1144,7 @@ fn main() {
             let draw_lights = |world_shift: Vec3, room: usize| {
                 for light in &phys_world.rooms[room].lights {
                     let light = &phys_world.lights[*light];
-                    (light.callback)(&world_shift, light);
+                    (light_shader_callbacks[light.callback_id])(&world_shift, light);
                 }
             };
 
@@ -1125,12 +1159,18 @@ fn main() {
 
             // Calculate final lighting
 
-            effects_fbo_b.bind(snow::FramebufferBind::Normal);
+            framebuffers.effects_fbos[1].bind(snow::FramebufferBind::Normal);
             snow::clear(true, true, true);
 
-            effects_fbo_a.color[0].bind_to_slot(0).expect("Bad slot");
-            fbo.color[3].bind_to_slot(1).expect("Bad slot");
-            fbo.color[2].bind_to_slot(2).expect("Bad slot");
+            framebuffers.effects_fbos[0].color[0]
+                .bind_to_slot(0)
+                .expect("Bad slot");
+            framebuffers.main_fbo.color[3]
+                .bind_to_slot(1)
+                .expect("Bad slot");
+            framebuffers.main_fbo.color[2]
+                .bind_to_slot(2)
+                .expect("Bad slot");
 
             finalpass_program.use_program();
             finalpass_program.set_int("light", 0);
@@ -1140,13 +1180,15 @@ fn main() {
 
             plane.draw();
 
-            if use_bloom {
+            if config.use_bloom {
                 // Bloom, exposure
 
-                effects_fbo_a.bind(snow::FramebufferBind::Normal);
+                framebuffers.effects_fbos[0].bind(snow::FramebufferBind::Normal);
                 snow::clear(true, true, true);
 
-                effects_fbo_b.color[0].bind_to_slot(0).expect("Bad slot");
+                framebuffers.effects_fbos[1].color[0]
+                    .bind_to_slot(0)
+                    .expect("Bad slot");
 
                 post_process_exposure_program.use_program();
                 post_process_exposure_program.set_float("exposureAdd", -0.75);
@@ -1157,10 +1199,12 @@ fn main() {
 
                 // Bloom, first blur
 
-                effects_fbo_c.bind(snow::FramebufferBind::Normal);
+                framebuffers.effects_fbos[2].bind(snow::FramebufferBind::Normal);
                 snow::clear(true, true, true);
 
-                effects_fbo_a.color[0].bind_to_slot(0).expect("Bad slot");
+                framebuffers.effects_fbos[0].color[0]
+                    .bind_to_slot(0)
+                    .expect("Bad slot");
 
                 post_process_blur_program.use_program();
                 post_process_blur_program.set_vec2(
@@ -1176,10 +1220,12 @@ fn main() {
 
                 // Bloom, second blur
 
-                effects_fbo_a.bind(snow::FramebufferBind::Normal);
+                framebuffers.effects_fbos[0].bind(snow::FramebufferBind::Normal);
                 snow::clear(true, true, true);
 
-                effects_fbo_c.color[0].bind_to_slot(0).expect("Bad slot");
+                framebuffers.effects_fbos[2].color[0]
+                    .bind_to_slot(0)
+                    .expect("Bad slot");
 
                 post_process_blur_program.set_int("blurHorizontal", 0);
 
@@ -1187,11 +1233,15 @@ fn main() {
 
                 // Bloom, mix
 
-                effects_fbo_c.bind(snow::FramebufferBind::Normal);
+                framebuffers.effects_fbos[2].bind(snow::FramebufferBind::Normal);
                 snow::clear(true, true, true);
 
-                effects_fbo_a.color[0].bind_to_slot(0).expect("Bad slot");
-                effects_fbo_b.color[0].bind_to_slot(1).expect("Bad slot");
+                framebuffers.effects_fbos[0].color[0]
+                    .bind_to_slot(0)
+                    .expect("Bad slot");
+                framebuffers.effects_fbos[1].color[0]
+                    .bind_to_slot(1)
+                    .expect("Bad slot");
 
                 post_process_add_program.use_program();
                 post_process_add_program.set_int("tex1", 0);
@@ -1204,10 +1254,14 @@ fn main() {
 
             snow::Framebuffer::unbind(snow::FramebufferBind::Normal);
             snow::clear(true, true, true);
-            if use_bloom {
-                effects_fbo_c.color[0].bind_to_slot(0).expect("Bad slot");
+            if config.use_bloom {
+                framebuffers.effects_fbos[2].color[0]
+                    .bind_to_slot(0)
+                    .expect("Bad slot");
             } else {
-                effects_fbo_b.color[0].bind_to_slot(0).expect("Bad slot");
+                framebuffers.effects_fbos[1].color[0]
+                    .bind_to_slot(0)
+                    .expect("Bad slot");
             }
             framebuffer_program.use_program();
             framebuffer_program.set_int("screenTexture", 0);
@@ -1318,12 +1372,16 @@ fn main() {
             debug_program.set_int("screenTexture", 0);
             debug_program.set_vec3("color", &Vec3::splat(1.0));
             // Position
-            fbo.color[0].bind_to_slot(0).expect("Bad slot");
+            framebuffers.main_fbo.color[0]
+                .bind_to_slot(0)
+                .expect("Bad slot");
             snow::set_viewport(0, window_height / 2, window_width / 2, window_height / 2);
             plane.bind_and_draw();
 
             // Normal
-            fbo.color[1].bind_to_slot(0).expect("Bad slot");
+            framebuffers.main_fbo.color[1]
+                .bind_to_slot(0)
+                .expect("Bad slot");
             snow::set_viewport(
                 window_width / 2,
                 window_height / 2,
@@ -1337,22 +1395,27 @@ fn main() {
             framebuffer_program.set_vec3("color", &Vec3::splat(1.0));
 
             // Albedo
-            fbo.color[2].bind_to_slot(0).expect("Bad slot");
+            framebuffers.main_fbo.color[2]
+                .bind_to_slot(0)
+                .expect("Bad slot");
             snow::set_viewport(0, 0, window_width / 2, window_height / 2);
             plane.draw();
 
             // Emit
-            fbo.color[3].bind_to_slot(0).expect("Bad slot");
+            framebuffers.main_fbo.color[3]
+                .bind_to_slot(0)
+                .expect("Bad slot");
             snow::set_viewport(window_width / 2, 0, window_width / 2, window_height / 2);
             plane.draw();
         } else if debug_state == 3 {
-            m_fbo
+            framebuffers
+                .multi_fbo
                 .as_ref()
                 .unwrap()
-                .blit_stencil_to(&effects_fbo_a)
+                .blit_stencil_to(&framebuffers.effects_fbos[0])
                 .expect("Couldn't blit stencil");
 
-            effects_fbo_a.bind(snow::FramebufferBind::Normal);
+            framebuffers.effects_fbos[0].bind(snow::FramebufferBind::Normal);
             snow::clear(true, true, false);
 
             unsafe {
@@ -1377,7 +1440,9 @@ fn main() {
             snow::Framebuffer::unbind(snow::FramebufferBind::Normal);
             snow::clear(true, true, false);
 
-            effects_fbo_a.color[0].bind_to_slot(0).expect("Bad slot");
+            framebuffers.effects_fbos[0].color[0]
+                .bind_to_slot(0)
+                .expect("Bad slot");
             framebuffer_program.use_program();
             framebuffer_program.set_int("screenTexture", 0);
             framebuffer_program.set_vec3("color", &Vec3::ONE);
@@ -1386,6 +1451,7 @@ fn main() {
 
         VAO::unbind();
 
-        window.swap_buffers();
+        let mut window_info = world.get_resource_mut::<WindowInfo>().unwrap();
+        window_info.window.swap_buffers();
     }
 }

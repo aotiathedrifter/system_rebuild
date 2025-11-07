@@ -1,4 +1,4 @@
-use std::{collections::HashMap, fs};
+use std::{collections::HashMap, f32::consts::PI, fs};
 
 use glam::{Quat, Vec3};
 use yaml_rust::{Yaml, YamlLoader};
@@ -25,8 +25,8 @@ pub struct AttachmentPrefab {
     pub rotation: Quat,
 }
 
-pub struct RoomPrefab<'a> {
-    pub model: &'a Model,
+pub struct RoomPrefab {
+    pub model: String,
     pub entities: Vec<EntityPrefab>,
     pub attachments: Vec<AttachmentPrefab>,
 }
@@ -148,8 +148,8 @@ fn get_effective_props(
     Ok(map)
 }
 
-impl<'a> RoomPrefab<'a> {
-    pub fn from_file(path: &str, models: &'a HashMap<String, Model>) -> Result<Self, String> {
+impl RoomPrefab {
+    pub fn from_file(path: &str) -> Result<Self, String> {
         let config_content = match fs::read_to_string(path) {
             Ok(config_content) => config_content,
             Err(e) => return Err(format!("Could not open file at {}: {}", path, e)),
@@ -167,16 +167,6 @@ impl<'a> RoomPrefab<'a> {
                 return Err(format!(
                     "Room config at {} is missing a `model` property",
                     path
-                ));
-            }
-        };
-
-        let model = match models.get(model) {
-            Some(model) => model,
-            None => {
-                return Err(format!(
-                    "The model '{}' is not loaded when attempting to create room from {}",
-                    model, path
                 ));
             }
         };
@@ -217,9 +207,15 @@ impl<'a> RoomPrefab<'a> {
                 None => return Err(format!("Could not parse rotation for attachment {}", name)),
             };
 
+            // TODO: Support arbitrary sized portals
             attachments.push(AttachmentPrefab {
-                position: position[0],
-                rotation: Quat::from_rotation_y(rotation),
+                position: position[0] + Vec3::Y * 3.0,
+                rotation: Quat::from_euler(
+                    glam::EulerRot::ZYX,
+                    0.0,
+                    (rotation + 90.0) / 180.0 * PI,
+                    PI / 2.0,
+                ),
             });
         }
 
@@ -275,7 +271,7 @@ impl<'a> RoomPrefab<'a> {
         }
 
         Ok(Self {
-            model,
+            model: model.to_owned(),
             entities,
             attachments,
         })
