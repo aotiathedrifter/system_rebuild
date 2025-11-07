@@ -3,8 +3,6 @@ use std::{collections::HashMap, f32::consts::PI, fs};
 use glam::{Quat, Vec3};
 use yaml_rust::{Yaml, YamlLoader};
 
-use crate::formation::Model;
-
 #[derive(Clone)]
 pub enum EntityProp {
     Scalar(f32),

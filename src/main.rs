@@ -34,9 +34,8 @@ use nova::{
     render_portals,
 };
 use ogl33::{
-    GL_BLEND, GL_CULL_FACE, GL_DEPTH_TEST, GL_EQUAL, GL_FILL, GL_FRONT_AND_BACK, GL_KEEP, GL_LINE,
-    GL_MULTISAMPLE, GL_ONE, GL_STENCIL_TEST, GLint, glBlendFunc, glDisable, glEnable, glLineWidth,
-    glPolygonMode, glStencilFunc, glStencilOp,
+    GL_BLEND, GL_CULL_FACE, GL_DEPTH_TEST, GL_FILL, GL_FRONT_AND_BACK, GL_LINE, GL_MULTISAMPLE,
+    GL_ONE, glBlendFunc, glDisable, glEnable, glLineWidth, glPolygonMode,
 };
 use rand::{Rng, rng, rngs::ThreadRng};
 use rodio::{OutputStream, Sink};
@@ -44,7 +43,7 @@ use room_loader::RoomPrefab;
 use snow::{Framebuffer, ShaderProgram, Texture, VAO};
 use yaml_rust::{Yaml, YamlLoader};
 
-const MOVE_SPEED: f32 = 8.0;
+const MOVE_SPEED: f32 = 16.0;
 const LOOK_Y_SENS: f32 = 0.16;
 const LOOK_X_SENS: f32 = 0.16;
 
@@ -256,8 +255,8 @@ fn ensure_room_filled<'a, 'b>(
     room_id: usize,
     rng: &mut ThreadRng,
     phys_world: &'b mut nova::World,
-    spawnable_rooms: &Vec<&String>,
-    room_map: &'a HashMap<&String, RoomPrefab>,
+    spawnable_rooms: &Vec<String>,
+    room_map: &'a HashMap<String, RoomPrefab>,
     spawn_room: &'b mut dyn FnMut(&RoomPrefab, &mut nova::World) -> RoomTracker,
 ) {
     for source_attachment_idx in 0..spawned_rooms[room_id].attachments.len() {
@@ -267,6 +266,7 @@ fn ensure_room_filled<'a, 'b>(
                 size: source_size,
             } => {
                 let room_to_spawn = &spawnable_rooms[rng.random_range(0..spawnable_rooms.len())];
+                println!("Spawning {}", room_to_spawn);
 
                 let room_prefab = room_map
                     .get(room_to_spawn)
@@ -316,6 +316,8 @@ struct Assets {
     models: HashMap<String, Model>,
     textures: HashMap<String, Texture>,
     shaders: HashMap<String, ShaderProgram>,
+    rooms: HashMap<String, RoomPrefab>,
+    spawnable_rooms: Vec<String>,
 }
 
 #[derive(Resource)]
@@ -382,6 +384,17 @@ struct Player {
 #[derive(Resource)]
 struct PortalWorld {
     phys_world: nova::World,
+}
+
+#[derive(Resource)]
+struct AttachmentTracker {
+    spawned_rooms: Vec<RoomTracker>,
+}
+
+#[derive(Resource)]
+struct DebugInfo {
+    was_debug_pressed: bool,
+    debug_state: i32,
 }
 
 fn main() {
@@ -465,6 +478,11 @@ fn main() {
         formation::Model::gen_portal_surface(true).expect("Could not generate portal model");
     let unit_line = formation::Model::gen_line().expect("Could not generate line");
 
+    let initial_room = config.config["initial_room"]
+        .as_str()
+        .expect("Initial room not formatted correctly")
+        .to_owned();
+
     let assets = {
         let mut asset_loader =
             AssetLoader::new(&config.config["paths"]).expect("Couldn't start asset loader");
@@ -485,55 +503,40 @@ fn main() {
             .load_shaders(&config.config["shaders"])
             .expect("Couldn't load shaders.");
 
+        let room_list: Vec<String> = config.config["rooms"]
+            .as_vec()
+            .expect("Room list is not formatted correctly")
+            .iter()
+            .filter(|r| r.as_str().is_some())
+            .map(|r| r.as_str().unwrap().to_owned())
+            .collect();
+        let spawnable_rooms: Vec<String> = room_list
+            .iter()
+            .filter(|room| room.as_str() != initial_room)
+            .map(|s| s.clone())
+            .collect();
+        println!("Spawnable rooms: {:?}", spawnable_rooms);
+
+        let mut rooms = HashMap::new();
+
+        for room in &room_list {
+            match RoomPrefab::from_file(&format!("assets/rooms/{}.yaml", room)) {
+                Ok(room_prefab) => {
+                    rooms.entry(room.clone()).insert_entry(room_prefab);
+                }
+                Err(e) => println!("Could not load room: {}", e),
+            }
+        }
+
         Assets {
             asset_loader,
             models,
             textures,
             shaders,
+            rooms,
+            spawnable_rooms,
         }
     };
-
-    let program = &assets.shaders["program"];
-    let framebuffer_program = &assets.shaders["framebuffer_program"];
-    let lightpass_program = &assets.shaders["lightpass_program"];
-    let finalpass_program = &assets.shaders["finalpass_program"];
-    let portal_pushback_program = &assets.shaders["portal_pushback_program"];
-    let unlit_program = &assets.shaders["unlit_program"];
-    let post_process_add_program = &assets.shaders["post_process_add_program"];
-    let post_process_blur_program = &assets.shaders["post_process_blur_program"];
-    let post_process_exposure_program = &assets.shaders["post_process_exposure_program"];
-    let debug_program = &assets.shaders["debug_program"];
-    let debug_lines_program = &assets.shaders["debug_lines_program"];
-
-    let white_pixel_texture = &assets.textures["Pixel"];
-
-    let room_list: Vec<String> = config.config["rooms"]
-        .as_vec()
-        .expect("Room list is not formatted correctly")
-        .iter()
-        .filter(|r| r.as_str().is_some())
-        .map(|r| r.as_str().unwrap().to_owned())
-        .collect();
-    let initial_room = config.config["initial_room"]
-        .as_str()
-        .expect("Initial room not formatted correctly")
-        .to_owned();
-    let spawnable_rooms: Vec<&String> = room_list
-        .iter()
-        .filter(|room| room.as_str() != initial_room)
-        .collect();
-    println!("Spawnable rooms: {:?}", spawnable_rooms);
-
-    let mut room_map = HashMap::new();
-
-    for room in &room_list {
-        match RoomPrefab::from_file(&format!("assets/rooms/{}.yaml", room)) {
-            Ok(room_prefab) => {
-                room_map.entry(room).insert_entry(room_prefab);
-            }
-            Err(e) => println!("Could not load room: {}", e),
-        }
-    }
 
     unsafe {
         glEnable(GL_CULL_FACE);
@@ -656,7 +659,7 @@ fn main() {
     // Define rooms
     let mut phys_world = nova::World::new();
 
-    let main_program_common = |view, projection, clip_plane: ClipPlane| {
+    let main_program_common = |view, projection, clip_plane: ClipPlane, program: &ShaderProgram| {
         // TODO: Work out a more efficient way to handle this (probably uniform buffer objects, maybe paired with a program manager)
         program.use_program();
         program.set_vec3(
@@ -673,7 +676,8 @@ fn main() {
                              projection: &Mat4,
                              world_shift: &Vec3,
                              clip_plane: &ClipPlane,
-                             object: &Object| {
+                             object: &Object,
+                             program: &ShaderProgram| {
         let world_shift_mat = Mat4::from_translation(*world_shift);
         let transform = world_shift_mat
             * Mat4::from_translation(object.transform.position)
@@ -698,11 +702,11 @@ fn main() {
         object.model.bind_and_draw();
     };
 
-    let point_light_shader = &|world_shift: &Vec3, light: &Light| {
-        lightpass_program.set_vec3("lightPos", &(light.position + world_shift));
-        lightpass_program.set_float("lightRadius", light.radius);
-        lightpass_program.set_float("lightStrength", light.strength);
-        lightpass_program.set_vec3("lightColor", &light.color);
+    let point_light_shader = &|world_shift: &Vec3, light: &Light, program: &ShaderProgram| {
+        program.set_vec3("lightPos", &(light.position + world_shift));
+        program.set_float("lightRadius", light.radius);
+        program.set_float("lightStrength", light.strength);
+        program.set_vec3("lightColor", &light.color);
 
         plane.bind_and_draw();
     };
@@ -713,7 +717,8 @@ fn main() {
     const _ALBEDO_COL_MAT: usize = 0;
     const _EMIT_COL_MAT: usize = 1;
 
-    let initial_room_prefab = room_map
+    let initial_room_prefab = assets
+        .rooms
         .get(&initial_room)
         .expect(&format!("The room {} is not loaded", initial_room));
 
@@ -732,8 +737,8 @@ fn main() {
         0,
         &mut rng,
         &mut phys_world,
-        &spawnable_rooms,
-        &room_map,
+        &assets.spawnable_rooms,
+        &assets.rooms,
         &mut |room_def, phys_world| spawn_room(room_def, phys_world, &assets.models),
     );
 
@@ -756,8 +761,10 @@ fn main() {
         mut cam: Single<&mut Player>,
         window_info: Res<WindowInfo>,
         action_map: Res<ActionMap>,
-        phys_world: Res<PortalWorld>,
+        mut phys_world: ResMut<PortalWorld>,
+        mut room_trackers: ResMut<AttachmentTracker>,
         time: Res<Time>,
+        assets: Res<Assets>,
     ) {
         let mut cam_forward = Vec3::new(-cam.hrot.sin(), 0.0, -cam.hrot.cos());
         let mut cam_side = cam_forward.cross(Vec3::Y);
@@ -816,6 +823,20 @@ fn main() {
                         cam_view =
                             Vec3::new(0.0, cam.vrot.sin(), 0.0) + cam.vrot.cos() * cam_forward;
                         cam_up = cam_side.cross(cam_view);
+
+                        let mut rng = rand::rng();
+
+                        ensure_room_filled(
+                            &mut room_trackers.spawned_rooms,
+                            cam.current_room,
+                            &mut rng,
+                            &mut phys_world.phys_world,
+                            &assets.spawnable_rooms,
+                            &assets.rooms,
+                            &mut |room_def, phys_world| {
+                                spawn_room(room_def, phys_world, &assets.models)
+                            },
+                        );
                         break;
                     }
                 }
@@ -895,6 +916,20 @@ fn main() {
         }
     }
 
+    fn handle_debug_update(
+        mut debug_info: ResMut<DebugInfo>,
+        action_map: Res<ActionMap>,
+        window_info: Res<WindowInfo>,
+    ) {
+        let is_debug_pressed = action_map
+            .action_map
+            .check_action(InputAction::Debug, &window_info.window);
+        if debug_info.was_debug_pressed != is_debug_pressed && is_debug_pressed {
+            debug_info.debug_state = (debug_info.debug_state + 1) % 3;
+        }
+        debug_info.was_debug_pressed = is_debug_pressed;
+    }
+
     let mut world = World::new();
 
     let time = glfw.get_time() as f32;
@@ -906,7 +941,7 @@ fn main() {
     });
     world.insert_resource(config.clone());
     world.insert_resource(audio_layers);
-    //world.insert_resource(assets);
+    world.insert_resource(assets);
     world.insert_resource(framebuffers);
     world.insert_resource(WindowInfo {
         window,
@@ -920,6 +955,11 @@ fn main() {
         action_map: control::ActionMap::new(&config.config["keyconfig"]).unwrap(),
     });
     world.insert_resource(PortalWorld { phys_world });
+    world.insert_resource(DebugInfo {
+        debug_state: 0,
+        was_debug_pressed: false,
+    });
+    world.insert_resource(AttachmentTracker { spawned_rooms });
 
     //world.spawn(Score { score: 0.0 });
 
@@ -938,35 +978,9 @@ fn main() {
     pre_input_sched.add_systems(update_time);
     schedule
         .add_systems(handle_window_events)
+        .add_systems(handle_debug_update)
         .add_systems(update_player_move)
         .add_systems(update_audio);
-
-    /*let mut spawn_room_callback = |room_def| {
-        /*spawn_room(
-            room_def,
-            &mut phys_world,
-            draw_main_shader,
-            point_light_shader,
-            &models,
-        )*/
-        RoomTracker {
-            room_id: 0,
-            attachments: Vec::new(),
-        }
-    };
-
-    ensure_room_filled(
-        &mut spawned_rooms,
-        current_room,
-        &mut rng,
-        &mut phys_world,
-        &spawnable_rooms,
-        &room_map,
-        &mut spawn_room_callback,
-    );*/
-
-    let mut was_debug_pressed = false;
-    let mut debug_state = 0;
 
     while !world
         .get_resource::<WindowInfo>()
@@ -979,8 +993,6 @@ fn main() {
 
         pre_input_sched.run(&mut world);
 
-        let dt = world.get_resource::<Time>().unwrap().dt;
-
         glfw.poll_events();
         let mut window_events = world.get_resource_mut::<WindowEvents>().unwrap();
         window_events.events.clear();
@@ -990,31 +1002,13 @@ fn main() {
 
         schedule.run(&mut world);
 
-        /*
-               let is_debug_pressed = action_map
-                   .action_map
-                   .check_action(InputAction::Debug, &window);
-               if was_debug_pressed != is_debug_pressed && is_debug_pressed {
-                   debug_state = (debug_state + 1) % 4;
-               }
-               was_debug_pressed = is_debug_pressed;
-        */
-
-        /*{
-            spawn_room(
-                &room_map[&String::from("core")],
-                &mut phys_world,
-                draw_main_shader,
-                point_light_shader,
-                &assets.models,
-            );
-        }*/
-        //ensure_room_filled(&mut spawned_rooms, current_room, &mut rng, &mut phys_world);
-
         // Render scene
 
         let framebuffers = &world.get_resource::<Framebuffers>().unwrap();
         let phys_world = &world.get_resource::<PortalWorld>().unwrap().phys_world;
+        let window_info = &world.get_resource::<WindowInfo>().unwrap();
+        let window_width = window_info.width;
+        let window_height = window_info.height;
         if let Some(m_fbo) = &framebuffers.multi_fbo {
             m_fbo.bind(snow::FramebufferBind::Normal);
         } else {
@@ -1045,6 +1039,21 @@ fn main() {
             far: 1000.0,
         };
 
+        let assets = world.get_resource::<Assets>().unwrap();
+        let program = &assets.shaders["program"];
+        let framebuffer_program = &assets.shaders["framebuffer_program"];
+        let lightpass_program = &assets.shaders["lightpass_program"];
+        let finalpass_program = &assets.shaders["finalpass_program"];
+        let portal_pushback_program = &assets.shaders["portal_pushback_program"];
+        let unlit_program = &assets.shaders["unlit_program"];
+        let post_process_add_program = &assets.shaders["post_process_add_program"];
+        let post_process_blur_program = &assets.shaders["post_process_blur_program"];
+        let post_process_exposure_program = &assets.shaders["post_process_exposure_program"];
+        let debug_program = &assets.shaders["debug_program"];
+        let debug_lines_program = &assets.shaders["debug_lines_program"];
+
+        let white_pixel_texture = &assets.textures["Pixel"];
+
         let draw_debug_normal_2d = |origin: Vec3, direction: Vec3, length: f32, color: Vec3| {
             let normal = direction.clone().normalize();
             let projected = Vec2::new(normal.x, normal.z);
@@ -1067,7 +1076,7 @@ fn main() {
             let room = &phys_world.rooms[room];
             white_pixel_texture.bind_to_slot(0).expect("Bad slot");
 
-            (main_program_common)(*view, *projection, clip_plane.clone());
+            (main_program_common)(*view, *projection, clip_plane.clone(), program);
             for obj in &room.objects {
                 let obj = &phys_world.objects[*obj];
                 if obj.visibile {
@@ -1077,6 +1086,7 @@ fn main() {
                         world_shift,
                         clip_plane,
                         obj,
+                        program,
                     );
                 }
             }
@@ -1111,6 +1121,7 @@ fn main() {
 
         // Draw framebuffer
 
+        let debug_state = world.get_resource::<DebugInfo>().unwrap().debug_state;
         if debug_state <= 1 {
             //Lightpass
 
@@ -1144,7 +1155,11 @@ fn main() {
             let draw_lights = |world_shift: Vec3, room: usize| {
                 for light in &phys_world.rooms[room].lights {
                     let light = &phys_world.lights[*light];
-                    (light_shader_callbacks[light.callback_id])(&world_shift, light);
+                    (light_shader_callbacks[light.callback_id])(
+                        &world_shift,
+                        light,
+                        lightpass_program,
+                    );
                 }
             };
 
@@ -1407,46 +1422,6 @@ fn main() {
                 .expect("Bad slot");
             snow::set_viewport(window_width / 2, 0, window_width / 2, window_height / 2);
             plane.draw();
-        } else if debug_state == 3 {
-            framebuffers
-                .multi_fbo
-                .as_ref()
-                .unwrap()
-                .blit_stencil_to(&framebuffers.effects_fbos[0])
-                .expect("Couldn't blit stencil");
-
-            framebuffers.effects_fbos[0].bind(snow::FramebufferBind::Normal);
-            snow::clear(true, true, false);
-
-            unsafe {
-                glEnable(GL_STENCIL_TEST);
-                glStencilOp(GL_KEEP, GL_KEEP, GL_KEEP);
-            }
-
-            for i in 0..debug_colors.len() {
-                unsafe {
-                    glStencilFunc(GL_EQUAL, i as GLint, 0xFF);
-                }
-                white_pixel_texture.bind_to_slot(0).expect("Bad slot");
-                framebuffer_program.use_program();
-                framebuffer_program.set_int("screenTexture", 0);
-                framebuffer_program.set_vec3("color", &debug_colors[i]);
-                plane.bind_and_draw();
-            }
-            unsafe {
-                glDisable(GL_STENCIL_TEST);
-            }
-
-            snow::Framebuffer::unbind(snow::FramebufferBind::Normal);
-            snow::clear(true, true, false);
-
-            framebuffers.effects_fbos[0].color[0]
-                .bind_to_slot(0)
-                .expect("Bad slot");
-            framebuffer_program.use_program();
-            framebuffer_program.set_int("screenTexture", 0);
-            framebuffer_program.set_vec3("color", &Vec3::ONE);
-            plane.bind_and_draw();
         }
 
         VAO::unbind();

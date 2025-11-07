@@ -1,5 +1,4 @@
 use glam::Vec3;
-use gltf::json::extensions::mesh;
 use ogl33::{GL_LINES, GL_TRIANGLES, GL_UNSIGNED_INT, GLenum, glDrawElements};
 
 use crate::{crystal::AABB, snow};
