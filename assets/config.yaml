@@ -33,6 +33,8 @@ shaders:
   finalpass_program: ["framebuffer.vert.glsl","finalpass.frag.glsl"]
   portal_pushback_program: ["main.vert.glsl","portal_pushback.frag.glsl"]
   unlit_program: ["main.vert.glsl","unlit.frag.glsl"]
+  rain_program: ["framebuffer.vert.glsl","offset_rain.frag.glsl"]
+  post_process_offset_program: ["framebuffer.vert.glsl","post_process_offset.frag.glsl"]
   post_process_add_program: ["framebuffer.vert.glsl","post_process_add.frag.glsl"]
   post_process_blur_program: ["framebuffer.vert.glsl","post_process_blur.frag.glsl"]
   post_process_exposure_program: ["framebuffer.vert.glsl","post_process_exposure.frag.glsl"]
@@ -61,6 +63,7 @@ graphics:
   anisotropic_level: 8.0
   vsync: true
   bloom: true
+  rain: true
 audio:
   volume: 0.0
 keyconfig:

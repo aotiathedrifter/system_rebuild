@@ -84,16 +84,20 @@ impl AssetLoader {
             };
             let texture_path = self.texture_path.clone() + "/" + texture_path;
             // TODO: Support configuring anisotropy, repeat mode, filtering, etc
-            let texture =
-                match Texture::load_from_image(&texture_path, max_anisotropy, TextureType::Color) {
-                    Ok(texture) => texture,
-                    Err(e) => {
-                        return Err(format!(
-                            "Couldn't load texture {} at {}: {}",
-                            texture_name, texture_path, e
-                        ));
-                    }
-                };
+            let texture = match Texture::load_from_image(
+                &texture_path,
+                max_anisotropy,
+                TextureType::Color,
+                crate::snow::TextureFilter::Nearest,
+            ) {
+                Ok(texture) => texture,
+                Err(e) => {
+                    return Err(format!(
+                        "Couldn't load texture {} at {}: {}",
+                        texture_name, texture_path, e
+                    ));
+                }
+            };
             result.entry(texture_name.to_owned()).or_insert(texture);
         }
         Ok(result)

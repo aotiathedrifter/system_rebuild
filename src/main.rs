@@ -19,7 +19,7 @@ use bevy_ecs::{
     component::Component,
     resource::Resource,
     schedule::Schedule,
-    system::{Res, ResMut, Single},
+    system::{Commands, Query, Res, ResMut, Single},
     world::World,
 };
 use control::InputAction;
@@ -39,7 +39,7 @@ use ogl33::{
 };
 use rand::{Rng, rng, rngs::ThreadRng};
 use rodio::{OutputStream, Sink};
-use room_loader::RoomPrefab;
+use room_loader::{EntityPrefab, RoomPrefab};
 use snow::{Framebuffer, ShaderProgram, Texture, VAO};
 use yaml_rust::{Yaml, YamlLoader};
 
@@ -58,6 +58,18 @@ const WORLD_LIGHT: Vec3 = Vec3::ZERO; // Vec3::new(0.3, 0.1, 0.3);
 // https://crates.io/crates/gstreamer-gl
 // Maybe https://crates.io/crates/wgpu
 
+type SpawnHandler = dyn Fn(
+        &mut Vec<usize>,
+        &mut Vec<usize>,
+        &mut nova::World,
+        &EntityPrefab,
+        usize,
+        &mut ThreadRng,
+        &HashMap<String, Model>,
+        &mut Commands,
+    ) + Sync
+    + Send;
+
 #[derive(Clone)]
 enum PortalTracker {
     Open { transform: Transform, size: Vec2 },
@@ -73,6 +85,8 @@ fn spawn_room<'a>(
     room_def: &RoomPrefab,
     phys_world: &mut nova::World,
     models: &'a HashMap<String, Model>,
+    commands: &mut Commands,
+    spawn_handlers: &HashMap<String, Box<SpawnHandler>>,
 ) -> RoomTracker {
     let mut objects = Vec::new();
 
@@ -94,129 +108,22 @@ fn spawn_room<'a>(
 
     let mut rng = rng();
 
-    let get_rand = |prop: &Option<&room_loader::EntityProp>, rng: &mut ThreadRng| match prop {
-        Some(prop) => match prop {
-            room_loader::EntityProp::Scalar(val) => Some(*val),
-            room_loader::EntityProp::Range(range) => Some(rng.random_range(range.0..range.1)),
-            _ => None,
-        },
-        None => None,
-    };
-
     let mut lights = Vec::new();
-    const LIGHT_STRENGTH_MULT: f32 = 2.0;
-    const LIGHT_RADIUS_MULT: f32 = 1.5;
     // TODO: Hold references to static meshes in World, and store in Objects by index
     for entity in &room_def.entities {
         let chance = get_rand(&entity.properties.get("chance"), &mut rng).unwrap_or(1.0);
-        if rng.random_range(0.0..=1.0) <= chance + 1.0 {
-            match entity.entity_type.as_str() {
-                "light" => {
-                    let radius =
-                        get_rand(&entity.properties.get("radius"), &mut rng).unwrap_or(1.0);
-                    let strength =
-                        get_rand(&entity.properties.get("strength"), &mut rng).unwrap_or(1.0);
-                    let red = get_rand(&entity.properties.get("red"), &mut rng).unwrap_or(1.0);
-                    let green = get_rand(&entity.properties.get("green"), &mut rng).unwrap_or(1.0);
-                    let blue = get_rand(&entity.properties.get("blue"), &mut rng).unwrap_or(1.0);
-                    lights.push(phys_world.add_light(Light {
-                        position: entity.position,
-                        callback_id: 0,
-                        color: Vec3::new(red, green, blue),
-                        radius: radius * LIGHT_RADIUS_MULT,
-                        strength: strength * LIGHT_STRENGTH_MULT,
-                    }));
-                }
-                "shadow" => {
-                    objects.push(phys_world.add_object(Object {
-                        transform: Transform {
-                            position: entity.position,
-                            rotation: Quat::IDENTITY,
-                        },
-                        scale: Vec3::splat(3.0),
-                        model: models["shadow"].clone(),
-                        materials: vec![
-                            Material::Color(Vec3::ONE, "objColor".to_string()),
-                            Material::Color(Vec3::ZERO, "emitColor".to_string()),
-                            //Material::Texture(&texture3, "albedoTexture".to_string()),
-                        ],
-                        callback_id: 0,
-                        visibile: true,
-                    }));
-                    lights.push(phys_world.add_light(Light {
-                        position: entity.position + Vec3::Y * 2.0,
-                        callback_id: 0,
-                        color: Vec3::new(0.9, 0.2, 0.2),
-                        radius: 12.0,
-                        strength: 2.0,
-                    }));
-                }
-                "charge_small" => {
-                    objects.push(phys_world.add_object(Object {
-                        transform: Transform {
-                            position: entity.position,
-                            rotation: Quat::IDENTITY,
-                        },
-                        scale: Vec3::splat(1.0),
-                        model: models["charge_small"].clone(),
-                        materials: vec![
-                            Material::Color(Vec3::ONE, "objColor".to_string()),
-                            Material::Color(Vec3::ZERO, "emitColor".to_string()),
-                            //Material::Texture(&texture3, "albedoTexture".to_string()),
-                        ],
-                        callback_id: 0,
-                        visibile: true,
-                    }));
-                    lights.push(phys_world.add_light(Light {
-                        position: entity.position + Vec3::Y,
-                        callback_id: 0,
-                        color: Vec3::new(0.0, 0.8, 0.476),
-                        radius: 3.0,
-                        strength: 1.0,
-                    }));
-                }
-                "charge_tiny" => {
-                    objects.push(phys_world.add_object(Object {
-                        transform: Transform {
-                            position: entity.position,
-                            rotation: Quat::IDENTITY,
-                        },
-                        scale: Vec3::splat(1.0),
-                        model: models["charge_tiny"].clone(),
-                        materials: vec![
-                            Material::Color(Vec3::ONE, "objColor".to_string()),
-                            Material::Color(Vec3::ZERO, "emitColor".to_string()),
-                            //Material::Texture(&texture3, "albedoTexture".to_string()),
-                        ],
-                        callback_id: 0,
-                        visibile: true,
-                    }));
-                    lights.push(phys_world.add_light(Light {
-                        position: entity.position + Vec3::Y * 0.6,
-                        callback_id: 0,
-                        color: Vec3::new(0.0, 0.8, 0.476),
-                        radius: 2.0,
-                        strength: 1.0,
-                    }));
-                }
-                "sylva" => {
-                    objects.push(phys_world.add_object(Object {
-                        transform: Transform {
-                            position: entity.position,
-                            rotation: Quat::IDENTITY,
-                        },
-                        scale: Vec3::splat(6.0),
-                        model: models["sylva"].clone(),
-                        materials: vec![
-                            Material::Color(Vec3::ONE, "objColor".to_string()),
-                            Material::Color(Vec3::ZERO, "emitColor".to_string()),
-                            //Material::Texture(&texture3, "albedoTexture".to_string()),
-                        ],
-                        callback_id: 0,
-                        visibile: true,
-                    }));
-                }
-                _ => {}
+        if rng.random_range(0.0..=1.0) <= chance {
+            if let Some(handler) = spawn_handlers.get(&entity.entity_type) {
+                (handler)(
+                    &mut objects,
+                    &mut lights,
+                    phys_world,
+                    entity,
+                    phys_world.rooms.len(), // TODO: Enforce
+                    &mut rng,
+                    models,
+                    commands,
+                );
             }
         }
     }
@@ -310,6 +217,17 @@ fn ensure_room_filled<'a, 'b>(
     }
 }
 
+fn get_rand(prop: &Option<&room_loader::EntityProp>, rng: &mut ThreadRng) -> Option<f32> {
+    match prop {
+        Some(prop) => match prop {
+            room_loader::EntityProp::Scalar(val) => Some(*val),
+            room_loader::EntityProp::Range(range) => Some(rng.random_range(range.0..range.1)),
+            _ => None,
+        },
+        None => None,
+    }
+}
+
 #[derive(Resource)]
 struct Assets {
     asset_loader: AssetLoader,
@@ -324,7 +242,8 @@ struct Assets {
 struct Framebuffers {
     main_fbo: Framebuffer,
     multi_fbo: Option<Framebuffer>,
-    effects_fbos: [Framebuffer; 3],
+    effects_fbos: [Framebuffer; 4],
+    rain_fbos: [Framebuffer; 2],
 }
 
 #[derive(Resource)]
@@ -347,6 +266,7 @@ struct Config {
     use_msaa: bool,
     use_vsync: bool,
     use_bloom: bool,
+    use_rain: bool,
     anisotropic_level: f32,
     volume: f32,
 }
@@ -381,6 +301,23 @@ struct Player {
     current_room: usize,
 }
 
+#[derive(Component)]
+struct Spatial {
+    room_id: usize,
+    object_id: usize,
+    transform: Transform,
+    scale: Vec3,
+}
+
+#[derive(Component)]
+struct LightLink {
+    room_id: usize,
+    light_id: usize,
+    initial_color: Vec3,
+    initial_strength: f32,
+    initial_radius: f32,
+}
+
 #[derive(Resource)]
 struct PortalWorld {
     phys_world: nova::World,
@@ -397,7 +334,146 @@ struct DebugInfo {
     debug_state: i32,
 }
 
+#[derive(Resource)]
+struct SpawnLogic {
+    spawn_logic: HashMap<String, Box<SpawnHandler>>,
+}
+
 fn main() {
+    const LIGHT_STRENGTH_MULT: f32 = 2.0;
+    const LIGHT_RADIUS_MULT: f32 = 1.5;
+    let mut spawn_logic: HashMap<String, Box<SpawnHandler>> = HashMap::new();
+
+    spawn_logic.entry("light".to_owned()).insert_entry(Box::new(
+        |_objects, lights, phys_world, entity, _room_id, rng, _models, commands| {
+            let radius = get_rand(&entity.properties.get("radius"), rng).unwrap_or(1.0);
+            let strength = get_rand(&entity.properties.get("strength"), rng).unwrap_or(1.0);
+            let red = get_rand(&entity.properties.get("red"), rng).unwrap_or(1.0);
+            let green = get_rand(&entity.properties.get("green"), rng).unwrap_or(1.0);
+            let blue = get_rand(&entity.properties.get("blue"), rng).unwrap_or(1.0);
+            let color = Vec3::new(red, green, blue);
+            let light_id = phys_world.add_light(Light {
+                position: entity.position,
+                callback_id: 0,
+                color,
+                radius: radius * LIGHT_RADIUS_MULT,
+                strength: strength * LIGHT_STRENGTH_MULT,
+            });
+            commands.spawn(LightLink {
+                light_id,
+                room_id: 0,
+                initial_color: color,
+                initial_radius: radius,
+                initial_strength: strength,
+            });
+            lights.push(light_id);
+        },
+    ));
+
+    spawn_logic
+        .entry("shadow".to_owned())
+        .insert_entry(Box::new(
+            |objects, lights, phys_world, entity, _room_id, _rng, models, _commands| {
+                objects.push(phys_world.add_object(Object {
+                    transform: Transform {
+                        position: entity.position,
+                        rotation: Quat::IDENTITY,
+                    },
+                    scale: Vec3::splat(3.0),
+                    model: models["shadow"].clone(),
+                    materials: vec![
+                        Material::Color(Vec3::ONE, "objColor".to_string()),
+                        Material::Color(Vec3::ZERO, "emitColor".to_string()),
+                        //Material::Texture(&texture3, "albedoTexture".to_string()),
+                    ],
+                    callback_id: 0,
+                    visibile: true,
+                }));
+                lights.push(phys_world.add_light(Light {
+                    position: entity.position + Vec3::Y * 2.0,
+                    callback_id: 0,
+                    color: Vec3::new(0.9, 0.2, 0.2),
+                    radius: 12.0,
+                    strength: 2.0,
+                }));
+            },
+        ));
+    spawn_logic
+        .entry("charge_small".to_owned())
+        .insert_entry(Box::new(
+            |objects, lights, phys_world, entity, _room_id, _rng, models, _commands| {
+                objects.push(phys_world.add_object(Object {
+                    transform: Transform {
+                        position: entity.position,
+                        rotation: Quat::IDENTITY,
+                    },
+                    scale: Vec3::splat(1.0),
+                    model: models["charge_small"].clone(),
+                    materials: vec![
+                        Material::Color(Vec3::ONE, "objColor".to_string()),
+                        Material::Color(Vec3::ZERO, "emitColor".to_string()),
+                        //Material::Texture(&texture3, "albedoTexture".to_string()),
+                    ],
+                    callback_id: 0,
+                    visibile: true,
+                }));
+                lights.push(phys_world.add_light(Light {
+                    position: entity.position + Vec3::Y,
+                    callback_id: 0,
+                    color: Vec3::new(0.0, 0.8, 0.476),
+                    radius: 3.0,
+                    strength: 1.0,
+                }));
+            },
+        ));
+    spawn_logic
+        .entry("charge_tiny".to_owned())
+        .insert_entry(Box::new(
+            |objects, lights, phys_world, entity, _room_id, _rng, models, _commands| {
+                objects.push(phys_world.add_object(Object {
+                    transform: Transform {
+                        position: entity.position,
+                        rotation: Quat::IDENTITY,
+                    },
+                    scale: Vec3::splat(1.0),
+                    model: models["charge_tiny"].clone(),
+                    materials: vec![
+                        Material::Color(Vec3::ONE, "objColor".to_string()),
+                        Material::Color(Vec3::ZERO, "emitColor".to_string()),
+                        //Material::Texture(&texture3, "albedoTexture".to_string()),
+                    ],
+                    callback_id: 0,
+                    visibile: true,
+                }));
+                lights.push(phys_world.add_light(Light {
+                    position: entity.position + Vec3::Y * 0.6,
+                    callback_id: 0,
+                    color: Vec3::new(0.0, 0.8, 0.476),
+                    radius: 2.0,
+                    strength: 1.0,
+                }));
+            },
+        ));
+    spawn_logic.entry("sylva".to_owned()).insert_entry(Box::new(
+        |objects, _lights, phys_world, entity, _room_id, _rng, models, _commands| {
+            objects.push(phys_world.add_object(Object {
+                transform: Transform {
+                    position: entity.position,
+                    rotation: Quat::IDENTITY,
+                },
+                scale: Vec3::splat(6.0),
+                model: models["sylva"].clone(),
+                materials: vec![
+                    Material::Color(Vec3::ONE, "objColor".to_string()),
+                    Material::Color(Vec3::ZERO, "emitColor".to_string()),
+                    //Material::Texture(&texture3, "albedoTexture".to_string()),
+                ],
+                callback_id: 0,
+                visibile: true,
+            }));
+        },
+    ));
+
     // Load config
 
     let config = {
@@ -416,6 +492,7 @@ fn main() {
                 .unwrap_or(8.0) as f32,
             use_vsync: config["graphics"]["vsync"].as_bool().unwrap_or(true),
             use_bloom: config["graphics"]["bloom"].as_bool().unwrap_or(true),
+            use_rain: config["graphics"]["rain"].as_bool().unwrap_or(true),
             volume: config["audio"]["volume"].as_f64().unwrap_or(1.0) as f32,
             config: config.clone(),
         }
@@ -551,15 +628,73 @@ fn main() {
         let gbuffer_layers = 4;
 
         // Effects framebuffers
-        let effects_fbo_a =
-            snow::Framebuffer::new(window_width, window_height, 1, false, true, false, true)
-                .expect("Couldn't create framebuffer");
-        let effects_fbo_b =
-            snow::Framebuffer::new(window_width, window_height, 1, false, true, false, true)
-                .expect("Couldn't create framebuffer");
-        let effects_fbo_c =
-            snow::Framebuffer::new(window_width, window_height, 1, false, true, false, true)
-                .expect("Couldn't create framebuffer");
+        let effects_fbo_a = snow::Framebuffer::new(
+            window_width,
+            window_height,
+            1,
+            false,
+            true,
+            false,
+            true,
+            snow::TextureFilter::Nearest,
+        )
+        .expect("Couldn't create framebuffer");
+        let effects_fbo_b = snow::Framebuffer::new(
+            window_width,
+            window_height,
+            1,
+            false,
+            true,
+            false,
+            true,
+            snow::TextureFilter::Nearest,
+        )
+        .expect("Couldn't create framebuffer");
+        let effects_fbo_c = snow::Framebuffer::new(
+            window_width,
+            window_height,
+            1,
+            false,
+            true,
+            false,
+            true,
+            snow::TextureFilter::Nearest,
+        )
+        .expect("Couldn't create framebuffer");
+        let effects_fbo_d = snow::Framebuffer::new(
+            window_width,
+            window_height,
+            1,
+            false,
+            true,
+            false,
+            true,
+            snow::TextureFilter::Nearest,
+        )
+        .expect("Couldn't create framebuffer");
+
+        let rain_fbo_a = snow::Framebuffer::new(
+            window_width,
+            window_height,
+            1,
+            false,
+            true,
+            false,
+            false,
+            snow::TextureFilter::Linear,
+        )
+        .expect("Couldn't create framebuffer");
+        let rain_fbo_b = snow::Framebuffer::new(
+            window_width,
+            window_height,
+            1,
+            false,
+            true,
+            false,
+            false,
+            snow::TextureFilter::Linear,
+        )
+        .expect("Couldn't create framebuffer");
 
         // GBuffer
         let fbo = snow::Framebuffer::new(
@@ -570,6 +705,7 @@ fn main() {
             true,
             true,
             true,
+            snow::TextureFilter::Nearest,
         )
         .expect("Couldn't create framebuffer");
 
@@ -583,6 +719,7 @@ fn main() {
                 true,
                 true,
                 true,
+                snow::TextureFilter::Nearest,
             );
             if m_fbo.is_ok() {
                 Some(m_fbo.unwrap())
@@ -593,14 +730,15 @@ fn main() {
             None
         };
 
+        snow::Framebuffer::unbind(snow::FramebufferBind::Normal);
+
         Framebuffers {
             main_fbo: fbo,
             multi_fbo: m_fbo,
-            effects_fbos: [effects_fbo_a, effects_fbo_b, effects_fbo_c],
+            effects_fbos: [effects_fbo_a, effects_fbo_b, effects_fbo_c, effects_fbo_d],
+            rain_fbos: [rain_fbo_a, rain_fbo_b],
         }
     };
-
-    snow::Framebuffer::unbind(snow::FramebufferBind::Normal);
 
     // Load audio
 
@@ -717,32 +855,59 @@ fn main() {
     const _ALBEDO_COL_MAT: usize = 0;
     const _EMIT_COL_MAT: usize = 1;
 
-    let initial_room_prefab = assets
-        .rooms
-        .get(&initial_room)
-        .expect(&format!("The room {} is not loaded", initial_room));
-
-    let mut spawned_rooms = Vec::new();
+    let spawned_rooms = Vec::new();
     let mut rng = rng();
-    let init_room = spawn_room(&initial_room_prefab, &mut phys_world, &assets.models);
-    assert!(
-        spawned_rooms.len() == init_room.room_id,
-        "Expected room id to match spawned room length: {}, {}",
-        spawned_rooms.len(),
-        init_room.room_id
-    );
-    spawned_rooms.push(init_room);
-    ensure_room_filled(
-        &mut spawned_rooms,
-        0,
-        &mut rng,
-        &mut phys_world,
-        &assets.spawnable_rooms,
-        &assets.rooms,
-        &mut |room_def, phys_world| spawn_room(room_def, phys_world, &assets.models),
-    );
 
     // Set up game state
+
+    fn setup(
+        mut commands: Commands,
+        mut phys_world: ResMut<PortalWorld>,
+        mut room_trackers: ResMut<AttachmentTracker>,
+        assets: Res<Assets>,
+        spawn_logic: Res<SpawnLogic>,
+    ) {
+        let initial_room = "core".to_owned();
+        let initial_room_prefab = assets
+            .rooms
+            .get(&initial_room)
+            .expect(&format!("The room {} is not loaded", initial_room));
+        let init_room = spawn_room(
+            &initial_room_prefab,
+            &mut phys_world.phys_world,
+            &assets.models,
+            &mut commands,
+            &spawn_logic.spawn_logic,
+        );
+        let mut spawned_rooms = &mut room_trackers.spawned_rooms;
+        assert!(
+            spawned_rooms.len() == init_room.room_id,
+            "Expected room id to match spawned room length: {}, {}",
+            spawned_rooms.len(),
+            init_room.room_id
+        );
+
+        let mut rng = rand::rng();
+
+        spawned_rooms.push(init_room);
+        ensure_room_filled(
+            &mut spawned_rooms,
+            0,
+            &mut rng,
+            &mut phys_world.phys_world,
+            &assets.spawnable_rooms,
+            &assets.rooms,
+            &mut |room_def, phys_world| {
+                spawn_room(
+                    room_def,
+                    phys_world,
+                    &assets.models,
+                    &mut commands,
+                    &spawn_logic.spawn_logic,
+                )
+            },
+        );
+    }
 
     fn update_audio(time: Res<Time>, config: Res<Config>, audio_layers: Res<AudioLayers>) {
         let runtime = time.time - time.start_time;
@@ -758,6 +923,7 @@ fn main() {
     }
 
     fn update_player_move(
+        mut commands: Commands,
         mut cam: Single<&mut Player>,
         window_info: Res<WindowInfo>,
         action_map: Res<ActionMap>,
@@ -765,6 +931,7 @@ fn main() {
         mut room_trackers: ResMut<AttachmentTracker>,
         time: Res<Time>,
         assets: Res<Assets>,
+        spawn_logic: Res<SpawnLogic>,
     ) {
         let mut cam_forward = Vec3::new(-cam.hrot.sin(), 0.0, -cam.hrot.cos());
         let mut cam_side = cam_forward.cross(Vec3::Y);
@@ -834,7 +1001,13 @@ fn main() {
                             &assets.spawnable_rooms,
                             &assets.rooms,
                             &mut |room_def, phys_world| {
-                                spawn_room(room_def, phys_world, &assets.models)
+                                spawn_room(
+                                    room_def,
+                                    phys_world,
+                                    &assets.models,
+                                    &mut commands,
+                                    &spawn_logic.spawn_logic,
+                                )
                             },
                         );
                         break;
@@ -903,6 +1076,11 @@ fn main() {
                             .regen(window_info.width, window_info.height)
                             .expect("Failed to regen framebuffer");
                     }
+                    for framebuffer in &mut framebuffers.rain_fbos {
+                        framebuffer
+                            .regen(window_info.width, window_info.height)
+                            .expect("Failed to regen framebuffer");
+                    }
                 }
                 _ => {}
             }
@@ -928,6 +1106,17 @@ fn main() {
             debug_info.debug_state = (debug_info.debug_state + 1) % 3;
         }
         debug_info.was_debug_pressed = is_debug_pressed;
+    }
+
+    fn light_pulse(
+        mut lights: Query<&mut LightLink>,
+        time: Res<Time>,
+        mut phys_world: ResMut<PortalWorld>,
+    ) {
+        for light in lights.iter_mut() {
+            phys_world.phys_world.lights[light.light_id].strength =
+                time.time.sin() * 0.2 + light.initial_strength;
+        }
     }
 
     let mut world = World::new();
@@ -960,6 +1149,7 @@ fn main() {
         was_debug_pressed: false,
     });
     world.insert_resource(AttachmentTracker { spawned_rooms });
+    world.insert_resource(SpawnLogic { spawn_logic });
 
     //world.spawn(Score { score: 0.0 });
 
@@ -972,15 +1162,22 @@ fn main() {
         })
         .id();
 
+    let mut init_sched = Schedule::default();
     let mut pre_input_sched = Schedule::default();
     let mut schedule = Schedule::default();
 
+    init_sched.add_systems(setup);
     pre_input_sched.add_systems(update_time);
     schedule
         .add_systems(handle_window_events)
         .add_systems(handle_debug_update)
         .add_systems(update_player_move)
+        //.add_systems(light_pulse)
         .add_systems(update_audio);
+
+    init_sched.run(&mut world);
+
+    let mut is_odd_frame = false;
 
     while !world
         .get_resource::<WindowInfo>()
@@ -1051,6 +1248,8 @@ fn main() {
         let post_process_exposure_program = &assets.shaders["post_process_exposure_program"];
         let debug_program = &assets.shaders["debug_program"];
         let debug_lines_program = &assets.shaders["debug_lines_program"];
+        let rain_program = &assets.shaders["rain_program"];
+        let post_process_offset_program = &assets.shaders["post_process_offset_program"];
 
         let white_pixel_texture = &assets.textures["Pixel"];
 
@@ -1195,13 +1394,67 @@ fn main() {
 
             plane.draw();
 
+            // Rain effect
+
+            if config.use_rain {
+                rain_program.use_program();
+                let source = &framebuffers.rain_fbos[if is_odd_frame { 0 } else { 1 }];
+                let target = &framebuffers.rain_fbos[if is_odd_frame { 1 } else { 0 }];
+                source.color[0].bind_to_slot(0).expect("Bad slot");
+                target.bind(snow::FramebufferBind::Normal);
+
+                let is_under_sky = true; // TODO: raycast to sky
+                let look_up_percent = cam.vrot / (PI / 2.0);
+                let num_drops =
+                    if rng.random_range(0.0..1.0) < 0.3 && is_under_sky && look_up_percent > 0.0 {
+                        rng.random_range(0.0..(0.7 + 12.5 * look_up_percent)) as i32
+                    } else {
+                        0
+                    };
+                let mut drops = Vec::new();
+                for _i in 0..num_drops {
+                    drops.push(Vec2::new(
+                        rng.random_range(0.0..1.0),
+                        rng.random_range(0.0..0.95),
+                    ));
+                }
+
+                rain_program.set_int("tex1", 0);
+                rain_program.set_vec2(
+                    "viewportSize",
+                    &Vec2::new(window_width as f32, window_height as f32),
+                );
+                rain_program.set_vec2v("rainDrops", &drops);
+                rain_program.set_int("numDrops", num_drops);
+                rain_program.set_float("angle", 0.1);
+                rain_program.set_float("strength", 170.0);
+                rain_program.set_float("size", 6.0);
+
+                plane.draw();
+
+                framebuffers.effects_fbos[3].bind(snow::FramebufferBind::Normal);
+                snow::clear(true, true, true);
+
+                framebuffers.effects_fbos[1].color[0]
+                    .bind_to_slot(0)
+                    .expect("Bad slot");
+                target.color[0].bind_to_slot(1).expect("Bad slot");
+                post_process_offset_program.use_program();
+                post_process_offset_program.set_int("tex1", 0);
+                post_process_offset_program.set_int("tex2", 1);
+
+                plane.draw();
+
+                is_odd_frame = !is_odd_frame;
+            }
+
             if config.use_bloom {
                 // Bloom, exposure
 
                 framebuffers.effects_fbos[0].bind(snow::FramebufferBind::Normal);
                 snow::clear(true, true, true);
 
-                framebuffers.effects_fbos[1].color[0]
+                framebuffers.effects_fbos[if config.use_rain { 3 } else { 1 }].color[0]
                     .bind_to_slot(0)
                     .expect("Bad slot");
 
@@ -1254,7 +1507,7 @@ fn main() {
                 framebuffers.effects_fbos[0].color[0]
                     .bind_to_slot(0)
                     .expect("Bad slot");
-                framebuffers.effects_fbos[1].color[0]
+                framebuffers.effects_fbos[if config.use_rain { 3 } else { 1 }].color[0]
                     .bind_to_slot(1)
                     .expect("Bad slot");
 

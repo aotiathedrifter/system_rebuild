@@ -12,7 +12,7 @@ use ogl33::{
     GL_COMPILE_STATUS, GL_DEPTH_ATTACHMENT, GL_DEPTH_BUFFER_BIT, GL_DEPTH_COMPONENT,
     GL_DEPTH_STENCIL, GL_DEPTH_STENCIL_ATTACHMENT, GL_DEPTH24_STENCIL8, GL_DRAW_FRAMEBUFFER,
     GL_ELEMENT_ARRAY_BUFFER, GL_FALSE, GL_FLOAT, GL_FRAGMENT_SHADER, GL_FRAMEBUFFER,
-    GL_FRAMEBUFFER_COMPLETE, GL_LINEAR_MIPMAP_LINEAR, GL_LINK_STATUS, GL_NEAREST,
+    GL_FRAMEBUFFER_COMPLETE, GL_LINEAR, GL_LINEAR_MIPMAP_LINEAR, GL_LINK_STATUS, GL_NEAREST,
     GL_READ_FRAMEBUFFER, GL_REPEAT, GL_RGBA, GL_RGBA32F, GL_STATIC_DRAW, GL_STENCIL_BUFFER_BIT,
     GL_TEXTURE_2D, GL_TEXTURE_2D_MULTISAMPLE, GL_TEXTURE_MAG_FILTER, GL_TEXTURE_MIN_FILTER,
     GL_TEXTURE_WRAP_S, GL_TEXTURE_WRAP_T, GL_TEXTURE0, GL_TRUE, GL_UNSIGNED_BYTE,
@@ -24,8 +24,9 @@ use ogl33::{
     glGenFramebuffers, glGenTextures, glGenVertexArrays, glGenerateMipmap, glGetFloatv,
     glGetProgramInfoLog, glGetProgramiv, glGetShaderInfoLog, glGetShaderiv, glGetUniformLocation,
     glLinkProgram, glReadBuffer, glShaderSource, glTexImage2D, glTexImage2DMultisample,
-    glTexParameterf, glTexParameteri, glUniform1f, glUniform1i, glUniform2f, glUniform3f,
-    glUniform4f, glUniformMatrix4fv, glUseProgram, glVertexAttribPointer, glViewport, load_gl_with,
+    glTexParameterf, glTexParameteri, glUniform1f, glUniform1i, glUniform2f, glUniform2fv,
+    glUniform3f, glUniform4f, glUniformMatrix4fv, glUseProgram, glVertexAttribPointer, glViewport,
+    load_gl_with,
 };
 
 const GL_TEXTURE_MAX_ANISOTROPY_EXT: GLenum = 0x84FE;
@@ -414,6 +415,19 @@ impl ShaderProgram {
         }
     }
 
+    pub fn set_vec2v(&self, name: &str, value: &Vec<Vec2>) {
+        unsafe {
+            glUniform2fv(
+                self.get_uniform_loc(name),
+                value.len().try_into().unwrap(),
+                bytemuck::cast_slice(
+                    &value.iter().map(|el| [el.x, el.y]).collect() as &Vec<[f32; 2]>
+                )
+                .as_ptr(),
+            );
+        }
+    }
+
     pub fn set_vec3(&self, name: &str, value: &Vec3) {
         unsafe {
             glUniform3f(self.get_uniform_loc(name), value.x, value.y, value.z);
@@ -461,6 +475,12 @@ pub struct Texture {
     pub height: i32,
 }
 
+#[derive(Clone, Copy)]
+pub enum TextureFilter {
+    Nearest,
+    Linear,
+}
+
 impl Texture {
     fn get_texture_target(is_multisample: bool) -> GLuint {
         if is_multisample {
@@ -480,6 +500,7 @@ impl Texture {
         repeat: bool,
         tex_type: TextureType,
         data: Option<&[u8]>,
+        filter: TextureFilter,
     ) -> Option<Self> {
         let mut texture = 0;
         let mut anisotropy = None;
@@ -517,7 +538,10 @@ impl Texture {
                 // TODO: Customize sample count? Max samples?
                 glTexImage2DMultisample(target, 4, internal_format, w, h, GL_TRUE);
             } else {
-                let mut far_filter_mode = GL_NEAREST;
+                let mut far_filter_mode = match filter {
+                    TextureFilter::Nearest => GL_NEAREST,
+                    TextureFilter::Linear => GL_LINEAR,
+                };
                 if mipmaps {
                     far_filter_mode = GL_LINEAR_MIPMAP_LINEAR;
                     anisotropy = get_supported_anisotropy(max_anisotropy);
@@ -531,7 +555,14 @@ impl Texture {
                 glTexParameteri(target, GL_TEXTURE_WRAP_S, repeat_mode as i32);
                 glTexParameteri(target, GL_TEXTURE_WRAP_T, repeat_mode as i32);
                 glTexParameteri(target, GL_TEXTURE_MIN_FILTER, far_filter_mode as i32);
-                glTexParameteri(target, GL_TEXTURE_MAG_FILTER, GL_NEAREST as i32);
+                glTexParameteri(
+                    target,
+                    GL_TEXTURE_MAG_FILTER,
+                    match filter {
+                        TextureFilter::Nearest => GL_NEAREST,
+                        TextureFilter::Linear => GL_LINEAR,
+                    } as i32,
+                );
 
                 glTexImage2D(
                     target,
@@ -569,6 +600,7 @@ impl Texture {
         path: &str,
         max_anisotropy: f32,
         tex_type: TextureType,
+        filter: TextureFilter,
     ) -> Result<Self, String> {
         let image = match ImageReader::open(path) {
             Ok(image) => image,
@@ -591,6 +623,7 @@ impl Texture {
             false,
             tex_type,
             Some(image.into_rgba8().as_ref()),
+            filter,
         ) {
             Ok(tex)
         } else {
@@ -654,6 +687,7 @@ pub struct Framebuffer {
     pub color: Vec<Texture>,
     depth: Option<Texture>,
     has_stencil: bool,
+    filter: TextureFilter,
 }
 
 impl Framebuffer {
@@ -665,6 +699,7 @@ impl Framebuffer {
         hdr: bool,
         depth: bool,
         stencil: bool,
+        filter: TextureFilter,
     ) -> Result<Self, String> {
         // TODO: Validate color attachments isn't out of range
         let mut fbo = 0;
@@ -693,6 +728,7 @@ impl Framebuffer {
                         TextureType::Color
                     },
                     None,
+                    filter,
                 ) {
                     Some(texture) => texture,
                     None => {
@@ -725,6 +761,7 @@ impl Framebuffer {
                         TextureType::Depth
                     },
                     None,
+                    filter,
                 ) {
                     Some(texture) => Some(texture),
                     None => {
@@ -753,6 +790,7 @@ impl Framebuffer {
                     color,
                     depth: depth_tex,
                     has_stencil: stencil,
+                    filter,
                 })
             }
         }
@@ -767,6 +805,7 @@ impl Framebuffer {
             self.color[0].tex_type == TextureType::HDR,
             self.depth.is_some(),
             self.has_stencil,
+            self.filter,
         ) {
             Ok(framebuffer) => framebuffer,
             Err(reason) => {
