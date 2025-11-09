@@ -40,7 +40,7 @@ use ogl33::{
 use rand::{Rng, rng, rngs::ThreadRng};
 use rodio::{OutputStream, Sink};
 use room_loader::{EntityPrefab, RoomPrefab};
-use snow::{Framebuffer, ShaderProgram, Texture, VAO};
+use snow::{Framebuffer, ShaderProgram, Texture, TextureFilter, VAO};
 use yaml_rust::{Yaml, YamlLoader};
 
 const MOVE_SPEED: f32 = 16.0;
@@ -318,6 +318,12 @@ struct LightLink {
     initial_radius: f32,
 }
 
+#[derive(Component)]
+struct Spinner {
+    angle: f32,
+    rate: f32,
+}
+
 #[derive(Resource)]
 struct PortalWorld {
     phys_world: nova::World,
@@ -373,13 +379,22 @@ fn main() {
     spawn_logic
         .entry("shadow".to_owned())
         .insert_entry(Box::new(
-            |objects, lights, phys_world, entity, _room_id, _rng, models, _commands| {
-                objects.push(phys_world.add_object(Object {
-                    transform: Transform {
-                        position: entity.position,
-                        rotation: Quat::IDENTITY,
-                    },
-                    scale: Vec3::splat(3.0),
+            |objects: &mut Vec<usize>,
+             lights,
+             phys_world,
+             entity,
+             room_id,
+             _rng,
+             models,
+             commands| {
+                let scale = Vec3::splat(3.0);
+                let transform = Transform {
+                    position: entity.position,
+                    rotation: Quat::IDENTITY,
+                };
+                let object_id = phys_world.add_object(Object {
+                    transform: transform.clone(),
+                    scale,
                     model: models["shadow"].clone(),
                     materials: vec![
                         Material::Color(Vec3::ONE, "objColor".to_string()),
@@ -388,7 +403,20 @@ fn main() {
                     ],
                     callback_id: 0,
                     visibile: true,
-                }));
+                });
+                commands.spawn((
+                    Spatial {
+                        object_id,
+                        room_id,
+                        scale,
+                        transform,
+                    },
+                    Spinner {
+                        angle: 0.0,
+                        rate: 20.0 / 180.0 * PI,
+                    },
+                ));
+                objects.push(object_id);
                 lights.push(phys_world.add_light(Light {
                     position: entity.position + Vec3::Y * 2.0,
                     callback_id: 0,
@@ -401,13 +429,15 @@ fn main() {
     spawn_logic
         .entry("charge_small".to_owned())
         .insert_entry(Box::new(
-            |objects, lights, phys_world, entity, _room_id, _rng, models, _commands| {
-                objects.push(phys_world.add_object(Object {
-                    transform: Transform {
-                        position: entity.position,
-                        rotation: Quat::IDENTITY,
-                    },
-                    scale: Vec3::splat(1.0),
+            |objects, lights, phys_world, entity, room_id, _rng, models, commands| {
+                let scale = Vec3::splat(1.0);
+                let transform = Transform {
+                    position: entity.position,
+                    rotation: Quat::IDENTITY,
+                };
+                let object_id = phys_world.add_object(Object {
+                    transform: transform.clone(),
+                    scale,
                     model: models["charge_small"].clone(),
                     materials: vec![
                         Material::Color(Vec3::ONE, "objColor".to_string()),
@@ -416,7 +446,20 @@ fn main() {
                     ],
                     callback_id: 0,
                     visibile: true,
-                }));
+                });
+                commands.spawn((
+                    Spatial {
+                        object_id,
+                        room_id,
+                        scale,
+                        transform,
+                    },
+                    Spinner {
+                        angle: 0.0,
+                        rate: -40.0 / 180.0 * PI,
+                    },
+                ));
+                objects.push(object_id);
                 lights.push(phys_world.add_light(Light {
                     position: entity.position + Vec3::Y,
                     callback_id: 0,
@@ -429,13 +472,15 @@ fn main() {
     spawn_logic
         .entry("charge_tiny".to_owned())
         .insert_entry(Box::new(
-            |objects, lights, phys_world, entity, _room_id, _rng, models, _commands| {
-                objects.push(phys_world.add_object(Object {
-                    transform: Transform {
-                        position: entity.position,
-                        rotation: Quat::IDENTITY,
-                    },
-                    scale: Vec3::splat(1.0),
+            |objects, lights, phys_world, entity, room_id, _rng, models, commands| {
+                let scale = Vec3::splat(1.0);
+                let transform = Transform {
+                    position: entity.position,
+                    rotation: Quat::IDENTITY,
+                };
+                let object_id = phys_world.add_object(Object {
+                    transform: transform.clone(),
+                    scale,
                     model: models["charge_tiny"].clone(),
                     materials: vec![
                         Material::Color(Vec3::ONE, "objColor".to_string()),
@@ -444,7 +489,20 @@ fn main() {
                     ],
                     callback_id: 0,
                     visibile: true,
-                }));
+                });
+                commands.spawn((
+                    Spatial {
+                        object_id,
+                        room_id,
+                        scale,
+                        transform,
+                    },
+                    Spinner {
+                        angle: 0.0,
+                        rate: -50.0 / 180.0 * PI,
+                    },
+                ));
+                objects.push(object_id);
                 lights.push(phys_world.add_light(Light {
                     position: entity.position + Vec3::Y * 0.6,
                     callback_id: 0,
@@ -455,13 +513,15 @@ fn main() {
             },
         ));
     spawn_logic.entry("sylva".to_owned()).insert_entry(Box::new(
-        |objects, _lights, phys_world, entity, _room_id, _rng, models, _commands| {
-            objects.push(phys_world.add_object(Object {
-                transform: Transform {
-                    position: entity.position,
-                    rotation: Quat::IDENTITY,
-                },
-                scale: Vec3::splat(6.0),
+        |objects, _lights, phys_world, entity, room_id, _rng, models, commands| {
+            let scale = Vec3::splat(6.0);
+            let transform = Transform {
+                position: entity.position,
+                rotation: Quat::IDENTITY,
+            };
+            let object_id = phys_world.add_object(Object {
+                transform: transform.clone(),
+                scale,
                 model: models["sylva"].clone(),
                 materials: vec![
                     Material::Color(Vec3::ONE, "objColor".to_string()),
@@ -470,7 +530,20 @@ fn main() {
                 ],
                 callback_id: 0,
                 visibile: true,
-            }));
+            });
+            commands.spawn((
+                Spatial {
+                    object_id,
+                    room_id,
+                    scale,
+                    transform,
+                },
+                Spinner {
+                    angle: 0.0,
+                    rate: 20.0 / 180.0 * PI,
+                },
+            ));
+            objects.push(object_id);
         },
     ));
 
@@ -627,74 +700,32 @@ fn main() {
     let framebuffers = {
         let gbuffer_layers = 4;
 
-        // Effects framebuffers
-        let effects_fbo_a = snow::Framebuffer::new(
-            window_width,
-            window_height,
-            1,
-            false,
-            true,
-            false,
-            true,
-            snow::TextureFilter::Nearest,
-        )
-        .expect("Couldn't create framebuffer");
-        let effects_fbo_b = snow::Framebuffer::new(
-            window_width,
-            window_height,
-            1,
-            false,
-            true,
-            false,
-            true,
-            snow::TextureFilter::Nearest,
-        )
-        .expect("Couldn't create framebuffer");
-        let effects_fbo_c = snow::Framebuffer::new(
-            window_width,
-            window_height,
-            1,
-            false,
-            true,
-            false,
-            true,
-            snow::TextureFilter::Nearest,
-        )
-        .expect("Couldn't create framebuffer");
-        let effects_fbo_d = snow::Framebuffer::new(
-            window_width,
-            window_height,
-            1,
-            false,
-            true,
-            false,
-            true,
-            snow::TextureFilter::Nearest,
-        )
-        .expect("Couldn't create framebuffer");
+        let new_fx_fbo = |nearest, stencil| {
+            snow::Framebuffer::new(
+                window_width,
+                window_height,
+                1,
+                false,
+                true,
+                false,
+                stencil,
+                if nearest {
+                    TextureFilter::Nearest
+                } else {
+                    TextureFilter::Linear
+                },
+            )
+            .expect("Couldn't create framebuffer")
+        };
 
-        let rain_fbo_a = snow::Framebuffer::new(
-            window_width,
-            window_height,
-            1,
-            false,
-            true,
-            false,
-            false,
-            snow::TextureFilter::Linear,
-        )
-        .expect("Couldn't create framebuffer");
-        let rain_fbo_b = snow::Framebuffer::new(
-            window_width,
-            window_height,
-            1,
-            false,
-            true,
-            false,
-            false,
-            snow::TextureFilter::Linear,
-        )
-        .expect("Couldn't create framebuffer");
+        // Effects framebuffers
+        let effects_fbo_a = new_fx_fbo(true, true);
+        let effects_fbo_b = new_fx_fbo(true, true);
+        let effects_fbo_c = new_fx_fbo(true, true);
+        let effects_fbo_d = new_fx_fbo(true, true);
+
+        let rain_fbo_a = new_fx_fbo(false, false);
+        let rain_fbo_b = new_fx_fbo(false, false);
 
         // GBuffer
         let fbo = snow::Framebuffer::new(
@@ -794,9 +825,6 @@ fn main() {
         Vec3::new(1.0, 1.0, 1.0) * level2_mult + Vec3::splat(level2_shift),
     ];
 
-    // Define rooms
-    let mut phys_world = nova::World::new();
-
     let main_program_common = |view, projection, clip_plane: ClipPlane, program: &ShaderProgram| {
         // TODO: Work out a more efficient way to handle this (probably uniform buffer objects, maybe paired with a program manager)
         program.use_program();
@@ -855,7 +883,6 @@ fn main() {
     const _ALBEDO_COL_MAT: usize = 0;
     const _EMIT_COL_MAT: usize = 1;
 
-    let spawned_rooms = Vec::new();
     let mut rng = rng();
 
     // Set up game state
@@ -1119,6 +1146,20 @@ fn main() {
         }
     }
 
+    fn spinners(
+        mut spinners: Query<(&mut Spinner, &mut Spatial)>,
+        mut phys_world: ResMut<PortalWorld>,
+        time: Res<Time>,
+    ) {
+        for (mut spinner, mut obj) in spinners.iter_mut() {
+            spinner.angle += time.dt * spinner.rate;
+            obj.transform.rotation = Quat::from_rotation_y(spinner.angle);
+            phys_world.phys_world.objects[obj.object_id]
+                .transform
+                .rotation = obj.transform.rotation;
+        }
+    }
+
     let mut world = World::new();
 
     let time = glfw.get_time() as f32;
@@ -1143,12 +1184,16 @@ fn main() {
     world.insert_resource(ActionMap {
         action_map: control::ActionMap::new(&config.config["keyconfig"]).unwrap(),
     });
-    world.insert_resource(PortalWorld { phys_world });
+    world.insert_resource(PortalWorld {
+        phys_world: nova::World::new(),
+    });
     world.insert_resource(DebugInfo {
         debug_state: 0,
         was_debug_pressed: false,
     });
-    world.insert_resource(AttachmentTracker { spawned_rooms });
+    world.insert_resource(AttachmentTracker {
+        spawned_rooms: Vec::new(),
+    });
     world.insert_resource(SpawnLogic { spawn_logic });
 
     //world.spawn(Score { score: 0.0 });
@@ -1173,6 +1218,7 @@ fn main() {
         .add_systems(handle_debug_update)
         .add_systems(update_player_move)
         //.add_systems(light_pulse)
+        .add_systems(spinners)
         .add_systems(update_audio);
 
     init_sched.run(&mut world);
