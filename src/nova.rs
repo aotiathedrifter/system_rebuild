@@ -30,6 +30,7 @@ pub struct Object {
     pub materials: Vec<Material>,
     pub callback_id: usize, //: ObjectDrawCallback<'a>,
     pub visibile: bool,
+    pub tangible: bool,
 }
 
 pub struct Light {
@@ -38,6 +39,7 @@ pub struct Light {
     pub strength: f32,
     pub radius: f32,
     pub callback_id: usize, //: LightDrawCallback<'a>,
+    pub visible: bool,
 }
 
 pub struct Room {
@@ -77,6 +79,9 @@ impl World {
         let mut closest_model: Option<(f32, Vec3, usize)> = None;
         for obj_id in &room.objects {
             let obj = &self.objects[*obj_id];
+            if !obj.tangible {
+                continue;
+            }
             let hit = ray.vs_model(&obj.model, &obj.transform, obj.scale);
             if let Some(hit) = hit {
                 if closest_model.is_none_or(|closest| hit.0 < closest.0) {

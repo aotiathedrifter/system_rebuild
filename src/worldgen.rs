@@ -136,6 +136,7 @@ pub fn spawn_room<'a>(
         ],
         callback_id: 0,
         visibile: true,
+        tangible: true,
     }));
 
     let mut rng = rng();
@@ -197,6 +198,7 @@ pub fn ensure_room_filled<'a, 'b>(
     spawnable_rooms: &Vec<String>,
     room_map: &'a HashMap<String, RoomPrefab>,
     spawn_room: &'b mut dyn FnMut(&RoomPrefab, &mut crate::nova::World) -> RoomTracker,
+    depth: i32,
 ) {
     for source_attachment_idx in 0..spawned_rooms[room_id].attachments.len() {
         match spawned_rooms[room_id].attachments[source_attachment_idx].clone() {
@@ -243,8 +245,34 @@ pub fn ensure_room_filled<'a, 'b>(
                     PortalTracker::Connected {
                         portal_id: portal_b,
                     };
+
+                if depth > 1 {
+                    ensure_room_filled(
+                        spawned_rooms,
+                        new_room_id,
+                        rng,
+                        phys_world,
+                        spawnable_rooms,
+                        room_map,
+                        spawn_room,
+                        depth - 1,
+                    );
+                }
             }
-            _ => {}
+            PortalTracker::Connected { portal_id } => {
+                if depth > 1 {
+                    ensure_room_filled(
+                        spawned_rooms,
+                        phys_world.rooms[room_id].portals[portal_id].target_room,
+                        rng,
+                        phys_world,
+                        spawnable_rooms,
+                        room_map,
+                        spawn_room,
+                        depth - 1,
+                    );
+                }
+            }
         }
     }
 }
@@ -279,6 +307,7 @@ pub fn set_up_spawnlogic() -> HashMap<String, Box<SpawnHandler>> {
                 color,
                 radius: radius * LIGHT_RADIUS_MULT,
                 strength: strength * LIGHT_STRENGTH_MULT,
+                visible: true,
             });
             commands.spawn((
                 LightLink {
@@ -320,6 +349,7 @@ pub fn set_up_spawnlogic() -> HashMap<String, Box<SpawnHandler>> {
                     ],
                     callback_id: 0,
                     visibile: true,
+                    tangible: false,
                 });
                 commands.spawn((
                     Spatial::new_from_transform(room_id, transform, scale),
@@ -336,6 +366,7 @@ pub fn set_up_spawnlogic() -> HashMap<String, Box<SpawnHandler>> {
                     color: Vec3::new(0.9, 0.2, 0.2),
                     radius: 12.0,
                     strength: 2.0,
+                    visible: true,
                 }));
             },
         ));
@@ -359,6 +390,7 @@ pub fn set_up_spawnlogic() -> HashMap<String, Box<SpawnHandler>> {
                     ],
                     callback_id: 0,
                     visibile: true,
+                    tangible: false,
                 });
                 commands.spawn((
                     Spatial::new_from_transform(room_id, transform, scale),
@@ -375,6 +407,7 @@ pub fn set_up_spawnlogic() -> HashMap<String, Box<SpawnHandler>> {
                     color: Vec3::new(0.0, 0.8, 0.476),
                     radius: 3.0,
                     strength: 1.0,
+                    visible: true,
                 }));
             },
         ));
@@ -398,6 +431,7 @@ pub fn set_up_spawnlogic() -> HashMap<String, Box<SpawnHandler>> {
                     ],
                     callback_id: 0,
                     visibile: true,
+                    tangible: false,
                 });
                 commands.spawn((
                     Spatial::new_from_transform(room_id, transform, scale),
@@ -414,6 +448,7 @@ pub fn set_up_spawnlogic() -> HashMap<String, Box<SpawnHandler>> {
                     color: Vec3::new(0.0, 0.8, 0.476),
                     radius: 2.0,
                     strength: 1.0,
+                    visible: true,
                 }));
             },
         ));
@@ -435,6 +470,7 @@ pub fn set_up_spawnlogic() -> HashMap<String, Box<SpawnHandler>> {
                 ],
                 callback_id: 0,
                 visibile: true,
+                tangible: true,
             });
             commands.spawn((
                 Spatial::new_from_transform(room_id, transform, scale),

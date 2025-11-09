@@ -26,7 +26,7 @@ use bevy_ecs::{
 use control::InputAction;
 use crystal::{Camera, ClipPlane, Ray, Transform};
 use formation::Model;
-use glam::{Mat4, Quat, Vec2, Vec3};
+use glam::{Mat3, Mat4, Quat, Vec2, Vec3};
 use glfw::{Action, Context, PWindow, WindowEvent};
 use hunter::AssetLoader;
 use image::{DynamicImage, imageops};
@@ -51,8 +51,8 @@ use yaml_rust::{Yaml, YamlLoader};
 const LOOK_Y_SENS: f32 = 0.16;
 const LOOK_X_SENS: f32 = 0.16;
 
-const MESSAGE_RELEASE: &str = "System Failure (2025) - (Right click to release)";
-const MESSAGE_FOCUS: &str = "System Failure (2025) - (Left click to focus)";
+const MESSAGE_RELEASE: &str = "System Failure (2025) - ";
+const MESSAGE_FOCUS: &str = "System Failure (2025) - (Click to focus)";
 
 const WORLD_LIGHT: Vec3 = Vec3::ZERO; // Vec3::new(0.3, 0.1, 0.3);
 
@@ -135,6 +135,22 @@ struct Player {
     last_pos: Vec3,
     move_speed: f32,
     sprint_mod: f32,
+    fire_pressed: bool,
+}
+
+#[derive(Component)]
+struct PlayerStats {
+    ammo: i32,
+    cores: i32,
+    goal: i32,
+}
+
+#[derive(Component)]
+struct WeaponViewmodel {
+    model: String,
+    aim_transition: f32,
+    recoil_transition: f32,
+    recoil_velocity: f32,
 }
 
 #[derive(Resource)]
@@ -547,6 +563,7 @@ fn main() {
                     &spawn_logic.spawn_logic,
                 )
             },
+            2,
         );
     }
 
@@ -584,15 +601,19 @@ fn main() {
             &window_info.window,
         );
 
-        let move_vec = cam_side * input_vec.x + Vec3::Y * input_vec.y + cam_view * input_vec.z;
+        let move_vec = cam_side * input_vec.x /*+ Vec3::Y * input_vec.y*/ + cam_view * input_vec.z;
 
         if let Some(move_vec) = move_vec.try_normalize() {
             //player.1.transform.position += move_vec * MOVE_SPEED * time.dt;
-            let new_vel = Vec3::new(
-                move_vec.x * player.0.move_speed,
-                player.1.velocity.y,
-                move_vec.z * player.0.move_speed,
-            );
+            let speed = if action_map
+                .action_map
+                .check_action(InputAction::Sprint, &window_info.window)
+            {
+                player.0.move_speed * player.0.sprint_mod
+            } else {
+                player.0.move_speed
+            };
+            let new_vel = Vec3::new(move_vec.x * speed, player.1.velocity.y, move_vec.z * speed);
             player.1.velocity = new_vel;
         }
     }
@@ -664,6 +685,7 @@ fn main() {
                                     &spawn_logic.spawn_logic,
                                 )
                             },
+                            2,
                         );
                         break;
                     }
@@ -677,6 +699,7 @@ fn main() {
         mut window_info: ResMut<WindowInfo>,
         window_events: Res<WindowEvents>,
         action_map: Res<ActionMap>,
+        config: Res<Config>,
         mut framebuffers: ResMut<Framebuffers>,
         time: Res<Time>,
         mut cam: Single<&mut Player>,
@@ -700,19 +723,22 @@ fn main() {
                     window_info.last_cursor = cursor;
                 }
                 glfw::WindowEvent::MouseButton(button, Action::Press, _) => match button {
-                    glfw::MouseButton::Button1 => {
-                        window_info.mouse_captured = true;
-                        window_info
-                            .window
-                            .set_cursor_mode(glfw::CursorMode::Disabled);
-                        window_info.window.set_title(MESSAGE_RELEASE);
+                    _ => {
+                        if !window_info.mouse_captured {
+                            window_info.mouse_captured = true;
+                            window_info
+                                .window
+                                .set_cursor_mode(glfw::CursorMode::Disabled);
+                            window_info.window.set_title(&format!(
+                                "{}({} to release)",
+                                MESSAGE_RELEASE,
+                                config.config["keyconfig"]["Unfocus"][0]
+                                    .as_str()
+                                    .unwrap_or("Unknown")
+                            ));
+                            cam.fire_pressed = true;
+                        }
                     }
-                    glfw::MouseButton::Button2 => {
-                        window_info.mouse_captured = false;
-                        window_info.window.set_cursor_mode(glfw::CursorMode::Normal);
-                        window_info.window.set_title(MESSAGE_FOCUS);
-                    }
-                    _ => {}
                 },
                 glfw::WindowEvent::FramebufferSize(w, h) => {
                     window_info.width = *w;
@@ -747,6 +773,15 @@ fn main() {
             .check_action(InputAction::Quit, &window_info.window)
         {
             window_info.window.set_should_close(true)
+        }
+
+        if action_map
+            .action_map
+            .check_action(InputAction::Unfocus, &window_info.window)
+        {
+            window_info.mouse_captured = false;
+            window_info.window.set_cursor_mode(glfw::CursorMode::Normal);
+            window_info.window.set_title(MESSAGE_FOCUS);
         }
     }
 
@@ -871,6 +906,59 @@ fn main() {
 
     fn handle_pickup() {}
 
+    fn check_can_see_sky(
+        mut players: Query<(&mut Player, &Spatial)>,
+        phys_world: Res<PortalWorld>,
+    ) {
+        for mut player in players.iter_mut() {
+            player.0.can_see_sky = phys_world
+                .phys_world
+                .cast_ray(
+                    player.1.room_id,
+                    Ray::new(player.1.transform.position, Vec3::Y).unwrap(),
+                )
+                .is_none();
+        }
+    }
+
+    fn viewmodel_update(
+        mut viewmodel_state: Single<&mut WeaponViewmodel>,
+        time: Res<Time>,
+        window_info: Res<WindowInfo>,
+    ) {
+        let aim_speed = 7.0;
+
+        if window_info
+            .window
+            .get_mouse_button(glfw::MouseButton::Button2)
+            == Action::Press
+        {
+            viewmodel_state.aim_transition += aim_speed * time.dt;
+        } else {
+            viewmodel_state.aim_transition -= aim_speed * time.dt;
+        }
+        viewmodel_state.aim_transition = viewmodel_state.aim_transition.clamp(0.0, 1.0);
+
+        viewmodel_state.recoil_transition += viewmodel_state.recoil_velocity * time.dt;
+        viewmodel_state.recoil_velocity -= 80.0 * time.dt;
+        viewmodel_state.recoil_transition = viewmodel_state.recoil_transition.clamp(0.0, 1.0);
+    }
+
+    fn handle_fire(
+        mut player: Single<(&mut WeaponViewmodel, &mut PlayerStats, &mut Player)>,
+        window_info: Res<WindowInfo>,
+    ) {
+        let is_fire_pressed = window_info
+            .window
+            .get_mouse_button(glfw::MouseButton::Button1)
+            == Action::Press;
+        if player.1.ammo > 0 && is_fire_pressed && !player.2.fire_pressed {
+            player.0.recoil_velocity = 9.0;
+            player.1.ammo -= 1;
+        }
+        player.2.fire_pressed = is_fire_pressed;
+    }
+
     let mut world = World::new();
 
     let time = glfw.get_time() as f32;
@@ -920,6 +1008,7 @@ fn main() {
                 last_pos: player_spawn_pos,
                 move_speed: 16.0,
                 sprint_mod: 15.0 / 9.0,
+                fire_pressed: false,
             },
             Spatial::new(0, player_spawn_pos),
             RaycastCollider {
@@ -929,6 +1018,17 @@ fn main() {
             },
             Gravity {
                 gravity: Vec3::NEG_Y * 20.0,
+            },
+            PlayerStats {
+                ammo: 10,
+                cores: 2,
+                goal: 7,
+            },
+            WeaponViewmodel {
+                model: String::from("revenge"),
+                aim_transition: 0.0,
+                recoil_transition: 0.0,
+                recoil_velocity: 0.0,
             },
         ))
         .id();
@@ -940,7 +1040,6 @@ fn main() {
     init_sched.add_systems(setup);
     pre_input_sched.add_systems(update_time);
     schedule
-        .add_systems(handle_window_events)
         .add_systems(handle_debug_update)
         .add_systems(
             (
@@ -953,6 +1052,8 @@ fn main() {
         )
         //.add_systems(light_pulse)
         .add_systems(spinners)
+        .add_systems(check_can_see_sky)
+        .add_systems((handle_window_events, handle_fire, viewmodel_update).chain())
         .add_systems(update_audio);
 
     init_sched.run(&mut world);
@@ -999,6 +1100,8 @@ fn main() {
 
         let cam = world.entity(camera_ent).get::<Player>().unwrap();
         let player_spatial = world.entity(camera_ent).get::<Spatial>().unwrap();
+        let player_stats = world.entity(camera_ent).get::<PlayerStats>().unwrap();
+        let player_weapon = world.entity(camera_ent).get::<WeaponViewmodel>().unwrap();
 
         // TODO: Duplicated code
         let cam_forward = Vec3::new(-cam.hrot.sin(), 0.0, -cam.hrot.cos());
@@ -1031,6 +1134,7 @@ fn main() {
         let debug_lines_program = &assets.shaders["debug_lines_program"];
         let rain_program = &assets.shaders["rain_program"];
         let post_process_offset_program = &assets.shaders["post_process_offset_program"];
+        let ui_program = &assets.shaders["ui_program"];
 
         let white_pixel_texture = &assets.textures["Pixel"];
 
@@ -1094,6 +1198,38 @@ fn main() {
             &portal_model,
         );
 
+        // Render weapon viewmodel
+
+        snow::clear(false, true, false);
+        let weapon_offset = (1.0 - player_weapon.aim_transition) * Vec3::new(-0.45, -0.73, 1.2)
+            + (player_weapon.aim_transition) * Vec3::new(0.0, -0.63, 0.7)
+            + Vec3::new(0.0, 0.0, -0.6) * player_weapon.recoil_transition;
+
+        let to_player_mat =
+            Mat3::from_cols(cam_side, cam_up, -cam_view) * Mat3::from_rotation_y(PI);
+
+        let transform = Mat4::from_translation(
+            player_spatial.transform.position + to_player_mat * weapon_offset,
+        ) * Mat4::from_mat3(to_player_mat)
+            * Mat4::from_rotation_y(-PI / 2.0)
+            * Mat4::from_rotation_z(5.0 / 180.0 * PI * player_weapon.recoil_transition)
+            * Mat4::from_scale(Vec3::splat(3.0));
+        let weapon_model = &assets.models[player_weapon.model.as_str()];
+
+        (main_program_common)(
+            camera.get_view(),
+            camera.get_projection(),
+            ClipPlane {
+                position: Vec3::NEG_Y * 1000.0,
+                normal: Vec3::Y,
+            },
+            program,
+        );
+        program.set_mat4("transform", &transform);
+        program.set_vec3("objColor", &Vec3::ONE);
+        program.set_vec3("emitColor", &Vec3::ZERO);
+        weapon_model.bind_and_draw();
+
         // Blit from multisample
         if let Some(m_fbo) = &framebuffers.multi_fbo {
             m_fbo.blit_to(&framebuffers.main_fbo);
@@ -1135,6 +1271,9 @@ fn main() {
             let draw_lights = |world_shift: Vec3, room: usize| {
                 for light in &phys_world.rooms[room].lights {
                     let light = &phys_world.lights[*light];
+                    if !light.visible {
+                        continue;
+                    }
                     (light_shader_callbacks[light.callback_id])(
                         &world_shift,
                         light,
@@ -1184,7 +1323,7 @@ fn main() {
                 source.color[0].bind_to_slot(0).expect("Bad slot");
                 target.bind(snow::FramebufferBind::Normal);
 
-                let is_under_sky = true; // TODO: raycast to sky
+                let is_under_sky = cam.can_see_sky;
                 let look_up_percent = cam.vrot / (PI / 2.0);
                 let num_drops =
                     if rng.random_range(0.0..1.0) < 0.3 && is_under_sky && look_up_percent > 0.0 {
@@ -1317,6 +1456,66 @@ fn main() {
             framebuffer_program.set_vec3("color", &Vec3::splat(1.0));
 
             plane.draw();
+
+            // Draw UI elements
+            unsafe {
+                glDisable(GL_DEPTH_TEST);
+                glDisable(GL_CULL_FACE);
+            }
+
+            let ui_scale_mat = Mat4::from_scale(Vec3::new(0.04, 1.0, 0.04));
+
+            white_pixel_texture.bind_to_slot(0).expect("Bad slot");
+            ui_program.use_program();
+            ui_program.set_float("aspect", window_width as f32 / window_height as f32);
+            ui_program.set_float("scale", 1.0);
+
+            let ui_charge = &assets.models["charge_bolt"];
+            let ui_shadow = &assets.models["shadow"];
+            let ui_sylva = &assets.models["sylva"];
+            //ui_sylva.bind_and_draw();
+
+            ui_charge.bind();
+            for i in 0..player_stats.ammo {
+                let row = (i / 38) as f32;
+                let transform = Mat4::from_translation(Vec3::new(
+                    -0.94 + 0.05 * ((i % 38) as f32) + 0.025 * (row % 2.0),
+                    0.0,
+                    -0.9 + 0.075 * row,
+                )) * ui_scale_mat
+                    * Mat4::from_rotation_x(PI / 2.0);
+                ui_program.set_mat4("transform", &transform);
+                ui_charge.draw();
+            }
+
+            ui_shadow.bind();
+            for i in 0..player_stats.cores {
+                let row = (i / 20) as f32;
+                let transform = Mat4::from_translation(Vec3::new(
+                    -0.94 + 0.06 * ((i % 20) as f32) + 0.025 * (row % 2.0),
+                    0.0,
+                    0.9 - 0.075 * row,
+                )) * ui_scale_mat;
+                ui_program.set_mat4("transform", &transform);
+                ui_shadow.draw();
+            }
+
+            ui_sylva.bind();
+            for i in 0..player_stats.goal {
+                let row = (i / 4) as f32;
+                let transform = Mat4::from_translation(Vec3::new(
+                    0.94 + -0.06 * ((i % 4) as f32) + -0.030 * (row % 2.0),
+                    0.0,
+                    0.9 - 0.075 * row,
+                )) * ui_scale_mat;
+                ui_program.set_mat4("transform", &transform);
+                ui_sylva.draw();
+            }
+
+            unsafe {
+                glEnable(GL_CULL_FACE);
+                glEnable(GL_DEPTH_TEST);
+            }
 
             if debug_state == 1 {
                 unsafe {

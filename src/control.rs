@@ -18,6 +18,8 @@ pub enum InputAction {
     Right,
     Up,
     Down,
+    Sprint,
+    Unfocus,
 }
 
 pub struct ActionMap(HashMap<InputAction, Vec<Key>>);
