@@ -312,7 +312,7 @@ impl Ray {
         let side_b = triangle[2] - triangle[0];
         let ray_cross = self.direction.cross(side_b);
         let det = side_a.dot(ray_cross);
-        if det < f32::EPSILON {
+        if det < f32::EPSILON && det > -f32::EPSILON {
             return None;
         }
         let inv_det = 1.0 / det;
@@ -331,7 +331,11 @@ impl Ray {
         }
 
         let t = inv_det * side_b.dot(to_org_cross);
-        Some((t, (side_a.cross(side_b)).normalize()))
+        if t <= f32::EPSILON {
+            None
+        } else {
+            Some((t, (side_a.cross(side_b)).normalize()))
+        }
     }
 
     pub fn vs_model(

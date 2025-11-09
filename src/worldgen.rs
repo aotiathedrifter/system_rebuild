@@ -40,14 +40,46 @@ pub struct RoomTracker {
 #[derive(Component)]
 pub struct Spatial {
     pub room_id: usize,
-    pub object_id: usize,
     pub transform: Transform,
     pub scale: Vec3,
+    pub velocity: Vec3,
+    pub mass: f32,
+    pub drag: f32,
+}
+
+impl Spatial {
+    pub fn new(room_id: usize, position: Vec3) -> Self {
+        Self {
+            room_id,
+            transform: Transform {
+                position,
+                rotation: Quat::IDENTITY,
+            },
+            scale: Vec3::ONE,
+            velocity: Vec3::ZERO,
+            mass: 1.0,
+            drag: 0.0005,
+        }
+    }
+    pub fn new_from_transform(room_id: usize, transform: Transform, scale: Vec3) -> Self {
+        Self {
+            room_id,
+            transform,
+            scale,
+            mass: 1.0,
+            velocity: Vec3::ZERO,
+            drag: 0.0005,
+        }
+    }
+}
+
+#[derive(Component)]
+pub struct ObjectLink {
+    pub object_id: usize,
 }
 
 #[derive(Component)]
 pub struct LightLink {
-    pub room_id: usize,
     pub light_id: usize,
     pub initial_color: Vec3,
     pub initial_strength: f32,
@@ -58,6 +90,27 @@ pub struct LightLink {
 pub struct Spinner {
     pub angle: f32,
     pub rate: f32,
+}
+
+#[derive(Component)]
+pub struct RaycastCollider {
+    pub ray_origin: Vec3,
+    pub to_bottom: f32,
+    pub to_sides: f32,
+}
+
+#[derive(Component)]
+pub struct Gravity {
+    pub gravity: Vec3,
+}
+
+enum PickupType {
+    Ammo(i32),
+}
+
+struct Pickup {
+    range: f32,
+    pickup_type: PickupType,
 }
 
 pub fn spawn_room<'a>(
@@ -227,13 +280,15 @@ pub fn set_up_spawnlogic() -> HashMap<String, Box<SpawnHandler>> {
                 radius: radius * LIGHT_RADIUS_MULT,
                 strength: strength * LIGHT_STRENGTH_MULT,
             });
-            commands.spawn(LightLink {
-                light_id,
-                room_id: 0,
-                initial_color: color,
-                initial_radius: radius,
-                initial_strength: strength,
-            });
+            commands.spawn((
+                LightLink {
+                    light_id,
+                    initial_color: color,
+                    initial_radius: radius,
+                    initial_strength: strength,
+                },
+                Spatial::new(0, entity.position),
+            ));
             lights.push(light_id);
         },
     ));
@@ -267,12 +322,8 @@ pub fn set_up_spawnlogic() -> HashMap<String, Box<SpawnHandler>> {
                     visibile: true,
                 });
                 commands.spawn((
-                    Spatial {
-                        object_id,
-                        room_id,
-                        scale,
-                        transform,
-                    },
+                    Spatial::new_from_transform(room_id, transform, scale),
+                    ObjectLink { object_id },
                     Spinner {
                         angle: 0.0,
                         rate: 20.0 / 180.0 * PI,
@@ -310,12 +361,8 @@ pub fn set_up_spawnlogic() -> HashMap<String, Box<SpawnHandler>> {
                     visibile: true,
                 });
                 commands.spawn((
-                    Spatial {
-                        object_id,
-                        room_id,
-                        scale,
-                        transform,
-                    },
+                    Spatial::new_from_transform(room_id, transform, scale),
+                    ObjectLink { object_id },
                     Spinner {
                         angle: 0.0,
                         rate: -40.0 / 180.0 * PI,
@@ -353,12 +400,8 @@ pub fn set_up_spawnlogic() -> HashMap<String, Box<SpawnHandler>> {
                     visibile: true,
                 });
                 commands.spawn((
-                    Spatial {
-                        object_id,
-                        room_id,
-                        scale,
-                        transform,
-                    },
+                    Spatial::new_from_transform(room_id, transform, scale),
+                    ObjectLink { object_id },
                     Spinner {
                         angle: 0.0,
                         rate: -50.0 / 180.0 * PI,
@@ -394,12 +437,8 @@ pub fn set_up_spawnlogic() -> HashMap<String, Box<SpawnHandler>> {
                 visibile: true,
             });
             commands.spawn((
-                Spatial {
-                    object_id,
-                    room_id,
-                    scale,
-                    transform,
-                },
+                Spatial::new_from_transform(room_id, transform, scale),
+                ObjectLink { object_id },
                 Spinner {
                     angle: 0.0,
                     rate: 20.0 / 180.0 * PI,

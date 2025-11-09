@@ -19,7 +19,7 @@ use std::{
 use bevy_ecs::{
     component::Component,
     resource::Resource,
-    schedule::Schedule,
+    schedule::{IntoScheduleConfigs, Schedule},
     system::{Commands, Query, Res, ResMut, Single},
     world::World,
 };
@@ -31,23 +31,23 @@ use glfw::{Action, Context, PWindow, WindowEvent};
 use hunter::AssetLoader;
 use image::{DynamicImage, imageops};
 use nova::{
-    Light, Material, Object, Portal, Room, SceneDebugInfo, build_portal_draw_steps, calc_portals,
+    Light, Material, Object, Portal, SceneDebugInfo, build_portal_draw_steps, calc_portals,
     render_portals,
 };
 use ogl33::{
     GL_BLEND, GL_CULL_FACE, GL_DEPTH_TEST, GL_FILL, GL_FRONT_AND_BACK, GL_LINE, GL_MULTISAMPLE,
     GL_ONE, glBlendFunc, glDisable, glEnable, glLineWidth, glPolygonMode,
 };
-use rand::{Rng, rng, rngs::ThreadRng};
+use rand::{Rng, rng};
 use rodio::{OutputStream, Sink};
-use room_loader::{EntityPrefab, RoomPrefab};
+use room_loader::RoomPrefab;
 use snow::{Framebuffer, ShaderProgram, Texture, TextureFilter, VAO};
 use worldgen::{
-    LightLink, RoomTracker, Spatial, SpawnHandler, Spinner, ensure_room_filled, spawn_room,
+    Gravity, LightLink, ObjectLink, RaycastCollider, RoomTracker, Spatial, SpawnHandler, Spinner,
+    ensure_room_filled, spawn_room,
 };
 use yaml_rust::{Yaml, YamlLoader};
 
-const MOVE_SPEED: f32 = 16.0;
 const LOOK_Y_SENS: f32 = 0.16;
 const LOOK_X_SENS: f32 = 0.16;
 
@@ -129,10 +129,12 @@ struct AudioLayers {
 
 #[derive(Component)]
 struct Player {
-    pos: Vec3,
     hrot: f32,
     vrot: f32,
-    current_room: usize,
+    can_see_sky: bool,
+    last_pos: Vec3,
+    move_speed: f32,
+    sprint_mod: f32,
 }
 
 #[derive(Resource)]
@@ -157,7 +159,7 @@ struct SpawnLogic {
 }
 
 fn main() {
-    let mut spawn_logic = worldgen::set_up_spawnlogic();
+    let spawn_logic = worldgen::set_up_spawnlogic();
 
     // Load config
 
@@ -562,20 +564,13 @@ fn main() {
     }
 
     fn update_player_move(
-        mut commands: Commands,
-        mut cam: Single<&mut Player>,
+        mut player: Single<(&mut Player, &mut Spatial)>,
         window_info: Res<WindowInfo>,
         action_map: Res<ActionMap>,
-        mut phys_world: ResMut<PortalWorld>,
-        mut room_trackers: ResMut<AttachmentTracker>,
-        time: Res<Time>,
-        assets: Res<Assets>,
-        spawn_logic: Res<SpawnLogic>,
     ) {
-        let mut cam_forward = Vec3::new(-cam.hrot.sin(), 0.0, -cam.hrot.cos());
-        let mut cam_side = cam_forward.cross(Vec3::Y);
-        let mut cam_view = Vec3::new(0.0, cam.vrot.sin(), 0.0) + cam.vrot.cos() * cam_forward;
-        let mut cam_up = cam_side.cross(cam_view);
+        let cam_forward = Vec3::new(-player.0.hrot.sin(), 0.0, -player.0.hrot.cos());
+        let cam_side = cam_forward.cross(Vec3::Y);
+        let cam_view = Vec3::new(0.0, player.0.vrot.sin(), 0.0) + player.0.vrot.cos() * cam_forward;
 
         let input_vec = action_map.action_map.get_vec3(
             &[
@@ -589,52 +584,73 @@ fn main() {
             &window_info.window,
         );
 
-        let last_pos = cam.pos;
-
         let move_vec = cam_side * input_vec.x + Vec3::Y * input_vec.y + cam_view * input_vec.z;
 
         if let Some(move_vec) = move_vec.try_normalize() {
-            cam.pos += move_vec * MOVE_SPEED * time.dt;
+            //player.1.transform.position += move_vec * MOVE_SPEED * time.dt;
+            let new_vel = Vec3::new(
+                move_vec.x * player.0.move_speed,
+                player.1.velocity.y,
+                move_vec.z * player.0.move_speed,
+            );
+            player.1.velocity = new_vel;
         }
+    }
 
+    fn handle_portal_cross(
+        mut commands: Commands,
+        mut player: Single<(&mut Player, &mut Spatial)>,
+        mut phys_world: ResMut<PortalWorld>,
+        mut room_trackers: ResMut<AttachmentTracker>,
+        assets: Res<Assets>,
+        spawn_logic: Res<SpawnLogic>,
+    ) {
+        let mut cam_forward = Vec3::new(-player.0.hrot.sin(), 0.0, -player.0.hrot.cos());
+        let mut cam_side = cam_forward.cross(Vec3::Y);
+        let mut cam_view =
+            Vec3::new(0.0, player.0.vrot.sin(), 0.0) + player.0.vrot.cos() * cam_forward;
+        let mut cam_up = cam_side.cross(cam_view);
+
+        let last_pos = player.0.last_pos;
         // Handle physics
-        for portal in &phys_world.phys_world.rooms[cam.current_room].portals {
+        for portal in &phys_world.phys_world.rooms[player.1.room_id].portals {
             let portal_quad = Portal::get_world_quad(&portal.transform, portal.size);
-            if let Some(move_vec) = (cam.pos - last_pos).try_normalize() {
+            if let Some(move_vec) = (player.1.transform.position - last_pos).try_normalize() {
                 if Ray::new(last_pos - move_vec * 0.1, move_vec)
                     .unwrap()
                     .vs_quad(&portal_quad)
                     .is_some()
                 {
                     if portal_quad.is_in_front(last_pos /*- move_vec * 0.1*/)
-                        && !portal_quad.is_in_front(cam.pos /*+ move_vec * 0.1*/)
+                        && !portal_quad
+                            .is_in_front(player.1.transform.position /*+ move_vec * 0.1*/)
                     {
-                        cam.current_room = portal.target_room;
+                        player.1.room_id = portal.target_room;
                         let target_portal = &phys_world.phys_world.rooms[portal.target_room]
                             .portals[portal.target_portal];
                         let portal_move = calc_portals(
                             &Transform {
-                                position: cam.pos,
+                                position: player.1.transform.position,
                                 rotation: Quat::IDENTITY,
                             },
                             &portal.transform,
                             &target_portal.transform,
                         );
-                        cam.pos = portal_move.position;
+                        player.1.transform.position = portal_move.position;
                         let rotated_axis = portal_move.rotation.mul_vec3(Vec3::X);
-                        cam.hrot -= rotated_axis.z.atan2(rotated_axis.x);
+                        player.0.hrot -= rotated_axis.z.atan2(rotated_axis.x);
 
-                        cam_forward = Vec3::new(-cam.hrot.sin(), 0.0, -cam.hrot.cos());
+                        cam_forward = Vec3::new(-player.0.hrot.sin(), 0.0, -player.0.hrot.cos());
                         cam_side = cam_forward.cross(Vec3::Y);
-                        cam_view =
-                            Vec3::new(0.0, cam.vrot.sin(), 0.0) + cam.vrot.cos() * cam_forward;
+                        cam_view = Vec3::new(0.0, player.0.vrot.sin(), 0.0)
+                            + player.0.vrot.cos() * cam_forward;
                         cam_up = cam_side.cross(cam_view);
 
                         let mut rng = rand::rng();
 
                         ensure_room_filled(
                             &mut room_trackers.spawned_rooms,
-                            cam.current_room,
+                            player.1.room_id,
                             &mut rng,
                             &mut phys_world.phys_world,
                             &assets.spawnable_rooms,
@@ -654,6 +670,7 @@ fn main() {
                 }
             }
         }
+        player.0.last_pos = player.1.transform.position;
     }
 
     fn handle_window_events(
@@ -759,18 +776,100 @@ fn main() {
     }
 
     fn spinners(
-        mut spinners: Query<(&mut Spinner, &mut Spatial)>,
+        mut spinners: Query<(&mut Spinner, &mut Spatial, &ObjectLink)>,
         mut phys_world: ResMut<PortalWorld>,
         time: Res<Time>,
     ) {
-        for (mut spinner, mut obj) in spinners.iter_mut() {
+        for (mut spinner, mut spatial, obj) in spinners.iter_mut() {
             spinner.angle += time.dt * spinner.rate;
-            obj.transform.rotation = Quat::from_rotation_y(spinner.angle);
+            spatial.transform.rotation = Quat::from_rotation_y(spinner.angle);
             phys_world.phys_world.objects[obj.object_id]
                 .transform
-                .rotation = obj.transform.rotation;
+                .rotation = spatial.transform.rotation;
         }
     }
+
+    fn handle_velocity(
+        mut movers: Query<(
+            &mut Spatial,
+            Option<&ObjectLink>,
+            Option<&LightLink>,
+            Option<&RaycastCollider>,
+        )>,
+        mut phys_world: ResMut<PortalWorld>,
+        time: Res<Time>,
+    ) {
+        for mut mover in movers.iter_mut() {
+            let mut velocity = mover.0.velocity;
+            let mut desired_vel = velocity * time.dt;
+
+            if let Some(collider) = mover.3 {
+                let down_cast = phys_world.phys_world.cast_ray(
+                    mover.0.room_id,
+                    Ray::new(
+                        mover.0.transform.position + collider.ray_origin,
+                        Vec3::NEG_Y,
+                    )
+                    .unwrap(),
+                );
+
+                if let Some(down_hit) = down_cast {
+                    if down_hit.dist > 0.0
+                        && desired_vel.y <= 0.0
+                        && -desired_vel.y > down_hit.dist - collider.to_bottom
+                    {
+                        desired_vel.y = -(down_hit.dist - collider.to_bottom);
+                        velocity.y = 0.0;
+                    }
+                }
+
+                if let Some(horizontal_vel) = Vec3::new(velocity.x, 0.0, velocity.z).try_normalize()
+                {
+                    let side_cast = phys_world.phys_world.cast_ray(
+                        mover.0.room_id,
+                        Ray::new(
+                            mover.0.transform.position + collider.ray_origin,
+                            horizontal_vel,
+                        )
+                        .unwrap(),
+                    );
+
+                    if let Some(side_hit) = side_cast {
+                        let desired_horizontal = Vec3::new(desired_vel.x, 0.0, desired_vel.z);
+                        if desired_horizontal.length() > side_hit.dist - collider.to_sides {
+                            desired_vel = desired_horizontal.normalize()
+                                * (side_hit.dist - collider.to_sides)
+                                + Vec3::Y * desired_vel.y;
+                            velocity.x = 0.0;
+                            velocity.z = 0.0;
+                        }
+                    }
+                }
+            }
+
+            mover.0.transform.position += desired_vel;
+            let drag = mover.0.drag.powf(time.dt);
+            mover.0.velocity = Vec3::new(velocity.x * drag, velocity.y, velocity.z * drag); // TODO: Make generic (not specific to XZ plane)?
+
+            if let Some(obj) = mover.1 {
+                phys_world.phys_world.objects[obj.object_id]
+                    .transform
+                    .position = mover.0.transform.position;
+            }
+
+            if let Some(light) = mover.2 {
+                phys_world.phys_world.lights[light.light_id].position = mover.0.transform.position;
+            }
+        }
+    }
+
+    fn handle_gravity(mut movers: Query<(&mut Spatial, &Gravity)>, time: Res<Time>) {
+        for mut mover in movers {
+            mover.0.velocity += mover.1.gravity * time.dt;
+        }
+    }
+
+    fn handle_pickup() {}
 
     let mut world = World::new();
 
@@ -810,13 +909,28 @@ fn main() {
 
     //world.spawn(Score { score: 0.0 });
 
+    let player_spawn_pos = Vec3::new(0.0, 4.5, 12.0);
+
     let camera_ent = world
-        .spawn(Player {
-            pos: Vec3::new(0.0, 4.5, 12.0),
-            hrot: 0.0,
-            vrot: -0.3,
-            current_room: 0,
-        })
+        .spawn((
+            Player {
+                hrot: 0.0,
+                vrot: -0.3,
+                can_see_sky: false,
+                last_pos: player_spawn_pos,
+                move_speed: 16.0,
+                sprint_mod: 15.0 / 9.0,
+            },
+            Spatial::new(0, player_spawn_pos),
+            RaycastCollider {
+                ray_origin: Vec3::Y * -2.0,
+                to_bottom: 2.0,
+                to_sides: 1.0,
+            },
+            Gravity {
+                gravity: Vec3::NEG_Y * 20.0,
+            },
+        ))
         .id();
 
     let mut init_sched = Schedule::default();
@@ -828,7 +942,15 @@ fn main() {
     schedule
         .add_systems(handle_window_events)
         .add_systems(handle_debug_update)
-        .add_systems(update_player_move)
+        .add_systems(
+            (
+                update_player_move,
+                handle_gravity,
+                handle_velocity,
+                handle_portal_cross,
+            )
+                .chain(),
+        )
         //.add_systems(light_pulse)
         .add_systems(spinners)
         .add_systems(update_audio);
@@ -876,6 +998,7 @@ fn main() {
         let mut portal_debugs = Vec::new();
 
         let cam = world.entity(camera_ent).get::<Player>().unwrap();
+        let player_spatial = world.entity(camera_ent).get::<Spatial>().unwrap();
 
         // TODO: Duplicated code
         let cam_forward = Vec3::new(-cam.hrot.sin(), 0.0, -cam.hrot.cos());
@@ -885,7 +1008,7 @@ fn main() {
         // End duplicated code
 
         let camera = Camera {
-            position: cam.pos,
+            position: player_spatial.transform.position,
             view: cam_view,
             up: cam_up,
             aspect_ratio: window_width as f32 / window_height as f32,
@@ -956,7 +1079,7 @@ fn main() {
         let draw_steps = build_portal_draw_steps(
             &camera,
             &phys_world.rooms,
-            cam.current_room,
+            player_spatial.room_id,
             7,
             &mut portal_debugs,
         );
