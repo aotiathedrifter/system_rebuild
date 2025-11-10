@@ -1,3 +1,4 @@
+use bevy_ecs::entity::Entity;
 use glam::{Mat4, Quat, Vec2, Vec3, Vec4};
 use ogl33::{
     GL_ALWAYS, GL_DECR_WRAP, GL_DEPTH_TEST, GL_EQUAL, GL_FALSE, GL_INCR_WRAP, GL_KEEP, GL_LESS,
@@ -31,8 +32,10 @@ pub struct Object {
     pub callback_id: usize, //: ObjectDrawCallback<'a>,
     pub visibile: bool,
     pub tangible: bool,
+    pub entity: Option<Entity>,
 }
 
+#[derive(Clone)]
 pub struct Light {
     pub position: Vec3,
     pub color: Vec3,
@@ -65,6 +68,11 @@ pub struct RaycastResult {
     pub dist: f32,
 }
 
+pub enum DistTarget {
+    Position(Vec3),
+    Object(usize),
+}
+
 impl World {
     pub fn new() -> Self {
         Self {
@@ -74,17 +82,23 @@ impl World {
         }
     }
 
-    pub fn cast_ray(&self, from_room: usize, ray: Ray) -> Option<RaycastResult> {
+    pub fn cast_ray(
+        &self,
+        from_room: usize,
+        ray: Ray,
+        ignore_obj: Option<usize>,
+        min_dist: f32,
+    ) -> Option<RaycastResult> {
         let room = &self.rooms[from_room];
         let mut closest_model: Option<(f32, Vec3, usize)> = None;
         for obj_id in &room.objects {
             let obj = &self.objects[*obj_id];
-            if !obj.tangible {
+            if !obj.tangible || ignore_obj.is_some_and(|ignore_obj| ignore_obj == *obj_id) {
                 continue;
             }
-            let hit = ray.vs_model(&obj.model, &obj.transform, obj.scale);
+            let hit = ray.vs_model(&obj.model, &obj.transform, obj.scale, min_dist);
             if let Some(hit) = hit {
-                if closest_model.is_none_or(|closest| hit.0 < closest.0) {
+                if hit.0 > min_dist && closest_model.is_none_or(|closest| hit.0 < closest.0) {
                     closest_model = Some((hit.0, hit.1, *obj_id));
                 }
             }
@@ -108,9 +122,12 @@ impl World {
                 &portal.transform,
                 &target_portal.transform,
             );
+            // TODO: Need to shift ray origin to portal surface (otherwise can be blocked by objects behind portal in target room)
             let recurse_result = self.cast_ray(
                 portal.target_room,
                 Ray::from_points(new_ray_points[0], new_ray_points[1]).unwrap(),
+                None,
+                min_dist,
             );
             if let Some(mut hit) = recurse_result {
                 hit.dist += closest_portal.unwrap().0;
@@ -129,6 +146,93 @@ impl World {
         } else {
             return None;
         }
+    }
+
+    pub fn get_closest(
+        &self,
+        target_a: DistTarget,
+        room_a: usize,
+        target_b: DistTarget,
+        room_b: usize,
+        needs_sight: bool,
+        min_dist: f32,
+    ) -> Option<(f32, Vec3)> {
+        let mut closest = None;
+
+        let pos_a = match target_a {
+            DistTarget::Position(pos) => pos,
+            DistTarget::Object(obj) => self.objects[obj].transform.position,
+        };
+        let pos_b = match target_b {
+            DistTarget::Position(pos) => pos,
+            DistTarget::Object(obj) => self.objects[obj].transform.position,
+        };
+
+        let object_a = match target_a {
+            DistTarget::Position(_) => None,
+            DistTarget::Object(obj) => Some(obj),
+        };
+
+        let object_b = match target_b {
+            DistTarget::Position(_) => None,
+            DistTarget::Object(obj) => Some(obj),
+        };
+
+        if room_a == room_b && pos_a == pos_b {
+            return Some((0.0, Vec3::ZERO));
+        }
+
+        if room_a == room_b {
+            let dist = pos_a.distance(pos_b);
+            let sight = !needs_sight
+                || self
+                    .cast_ray(
+                        room_a,
+                        Ray::from_points(pos_a, pos_b).unwrap(),
+                        object_a,
+                        min_dist,
+                    )
+                    .is_none_or(|hit| {
+                        hit.dist >= dist || object_b.is_none_or(|obj| hit.hit_object == obj)
+                    });
+            closest = if sight {
+                Some((dist, (pos_b - pos_a) / dist))
+            } else {
+                None
+            };
+        }
+
+        let room_a_def = &self.rooms[room_a];
+        for portal in &room_a_def.portals {
+            if portal.target_room == room_b {
+                let pos_b_rel = calc_portal_points(
+                    &[pos_b],
+                    &self.rooms[room_b].portals[portal.target_portal].transform,
+                    &portal.transform,
+                )[0];
+
+                // TODO: Clean up duplicate code
+                let dist = pos_a.distance(pos_b_rel);
+                let sight = !needs_sight
+                    || self
+                        .cast_ray(
+                            room_a,
+                            Ray::from_points(pos_a, pos_b_rel).unwrap(),
+                            object_a,
+                            min_dist,
+                        )
+                        .is_some_and(|hit| {
+                            hit.dist >= dist || object_b.is_none_or(|obj| hit.hit_object == obj)
+                        });
+                closest = if sight && closest.is_none_or(|closest| closest.0 > dist) {
+                    Some((dist, (pos_b_rel - pos_a) / dist))
+                } else {
+                    None
+                };
+            }
+        }
+
+        closest
     }
 
     pub fn add_room(&mut self, room: Room) -> usize {

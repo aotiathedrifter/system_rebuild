@@ -11,6 +11,7 @@ pub enum EntityProp {
     String(String),
 }
 
+#[derive(Clone)]
 pub struct EntityPrefab {
     pub name: String,
     pub entity_type: String,

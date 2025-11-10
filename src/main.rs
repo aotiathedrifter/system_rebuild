@@ -18,6 +18,9 @@ use std::{
 
 use bevy_ecs::{
     component::Component,
+    entity::Entity,
+    event::{Event, EventReader, EventRegistry, EventWriter},
+    query::{Added, Changed, With, Without},
     resource::Resource,
     schedule::{IntoScheduleConfigs, Schedule},
     system::{Commands, Query, Res, ResMut, Single},
@@ -40,11 +43,12 @@ use ogl33::{
 };
 use rand::{Rng, rng};
 use rodio::{OutputStream, Sink};
-use room_loader::RoomPrefab;
+use room_loader::{EntityPrefab, EntityProp, RoomPrefab};
 use snow::{Framebuffer, ShaderProgram, Texture, TextureFilter, VAO};
 use worldgen::{
-    Gravity, LightLink, ObjectLink, RaycastCollider, RoomTracker, Spatial, SpawnHandler, Spinner,
-    ensure_room_filled, spawn_room,
+    Absent, Breakable, DropOnBreak, Gravity, LightLink, ObjectLink, Pickup, PickupType,
+    RaycastCollider, RoomTrack, RoomTracker, Spatial, SpawnHandler, Spinner, Sylva,
+    ensure_room_filled, spawn_in_room, spawn_room,
 };
 use yaml_rust::{Yaml, YamlLoader};
 
@@ -89,7 +93,7 @@ struct WindowInfo {
     height: i32,
 }
 
-#[derive(Resource)]
+#[derive(Resource, Default)]
 struct WindowEvents {
     events: Vec<WindowEvent>,
 }
@@ -138,11 +142,17 @@ struct Player {
     fire_pressed: bool,
 }
 
+impl Player {
+    fn get_view(&self) -> Vec3 {
+        let cam_forward = Vec3::new(-self.hrot.sin(), 0.0, -self.hrot.cos());
+        Vec3::new(0.0, self.vrot.sin(), 0.0) + self.vrot.cos() * cam_forward
+    }
+}
+
 #[derive(Component)]
 struct PlayerStats {
     ammo: i32,
     cores: i32,
-    goal: i32,
 }
 
 #[derive(Component)]
@@ -158,7 +168,7 @@ struct PortalWorld {
     phys_world: nova::World,
 }
 
-#[derive(Resource)]
+#[derive(Resource, Default)]
 struct AttachmentTracker {
     spawned_rooms: Vec<RoomTracker>,
 }
@@ -174,8 +184,84 @@ struct SpawnLogic {
     spawn_logic: HashMap<String, Box<SpawnHandler>>,
 }
 
+#[derive(Resource)]
+struct Prefabs {
+    prefabs: HashMap<String, EntityPrefab>,
+}
+
+#[derive(Resource, Default)]
+struct BreakableTracker {
+    breakables: Vec<Vec<Entity>>,
+}
+
+#[derive(Event)]
+struct DamageEvent {
+    amount: i32,
+    target: Entity,
+}
+
+#[derive(Event)]
+struct PickupEvent {
+    pickup_type: PickupType,
+}
+
 fn main() {
     let spawn_logic = worldgen::set_up_spawnlogic();
+
+    // Prefabs
+    let mut prefabs = HashMap::new();
+
+    // missed_light
+    let mut properties = HashMap::new();
+    properties
+        .entry("radius".to_owned())
+        .insert_entry(EntityProp::Scalar(10.0));
+    properties
+        .entry("strength".to_owned())
+        .insert_entry(EntityProp::Scalar(4.0));
+    properties
+        .entry("red".to_owned())
+        .insert_entry(EntityProp::Range((0.5, 1.0)));
+    properties
+        .entry("green".to_owned())
+        .insert_entry(EntityProp::Range((0.0, 1.0)));
+    properties
+        .entry("blue".to_owned())
+        .insert_entry(EntityProp::Range((0.0, 1.0)));
+    prefabs
+        .entry("missed_light".to_owned())
+        .insert_entry(EntityPrefab {
+            entity_type: "light".to_owned(),
+            name: "missed_light".to_owned(),
+            position: Vec3::ZERO,
+            properties,
+        });
+
+    // glowstick
+    let mut properties = HashMap::new();
+    properties
+        .entry("radius".to_owned())
+        .insert_entry(EntityProp::Scalar(30.0));
+    properties
+        .entry("strength".to_owned())
+        .insert_entry(EntityProp::Scalar(1.0));
+    properties
+        .entry("red".to_owned())
+        .insert_entry(EntityProp::Range((0.5, 1.0)));
+    properties
+        .entry("green".to_owned())
+        .insert_entry(EntityProp::Range((0.0, 1.0)));
+    properties
+        .entry("blue".to_owned())
+        .insert_entry(EntityProp::Range((0.0, 1.0)));
+    prefabs
+        .entry("glowstick".to_owned())
+        .insert_entry(EntityPrefab {
+            entity_type: "light".to_owned(),
+            name: "glowstick".to_owned(),
+            position: Vec3::ZERO,
+            properties,
+        });
 
     // Load config
 
@@ -620,7 +706,7 @@ fn main() {
 
     fn handle_portal_cross(
         mut commands: Commands,
-        mut player: Single<(&mut Player, &mut Spatial)>,
+        mut player: Single<(&mut Player, &mut Spatial, &mut RoomTrack)>,
         mut phys_world: ResMut<PortalWorld>,
         mut room_trackers: ResMut<AttachmentTracker>,
         assets: Res<Assets>,
@@ -634,7 +720,7 @@ fn main() {
 
         let last_pos = player.0.last_pos;
         // Handle physics
-        for portal in &phys_world.phys_world.rooms[player.1.room_id].portals {
+        for portal in &phys_world.phys_world.rooms[player.2.room_id].portals {
             let portal_quad = Portal::get_world_quad(&portal.transform, portal.size);
             if let Some(move_vec) = (player.1.transform.position - last_pos).try_normalize() {
                 if Ray::new(last_pos - move_vec * 0.1, move_vec)
@@ -646,7 +732,7 @@ fn main() {
                         && !portal_quad
                             .is_in_front(player.1.transform.position /*+ move_vec * 0.1*/)
                     {
-                        player.1.room_id = portal.target_room;
+                        player.2.room_id = portal.target_room;
                         let target_portal = &phys_world.phys_world.rooms[portal.target_room]
                             .portals[portal.target_portal];
                         let portal_move = calc_portals(
@@ -671,7 +757,7 @@ fn main() {
 
                         ensure_room_filled(
                             &mut room_trackers.spawned_rooms,
-                            player.1.room_id,
+                            player.2.room_id,
                             &mut rng,
                             &mut phys_world.phys_world,
                             &assets.spawnable_rooms,
@@ -830,6 +916,7 @@ fn main() {
             Option<&ObjectLink>,
             Option<&LightLink>,
             Option<&RaycastCollider>,
+            &RoomTrack,
         )>,
         mut phys_world: ResMut<PortalWorld>,
         time: Res<Time>,
@@ -840,12 +927,14 @@ fn main() {
 
             if let Some(collider) = mover.3 {
                 let down_cast = phys_world.phys_world.cast_ray(
-                    mover.0.room_id,
+                    mover.4.room_id,
                     Ray::new(
                         mover.0.transform.position + collider.ray_origin,
                         Vec3::NEG_Y,
                     )
                     .unwrap(),
+                    None,
+                    0.0,
                 );
 
                 if let Some(down_hit) = down_cast {
@@ -861,12 +950,14 @@ fn main() {
                 if let Some(horizontal_vel) = Vec3::new(velocity.x, 0.0, velocity.z).try_normalize()
                 {
                     let side_cast = phys_world.phys_world.cast_ray(
-                        mover.0.room_id,
+                        mover.4.room_id,
                         Ray::new(
                             mover.0.transform.position + collider.ray_origin,
                             horizontal_vel,
                         )
                         .unwrap(),
+                        None,
+                        0.0,
                     );
 
                     if let Some(side_hit) = side_cast {
@@ -892,30 +983,82 @@ fn main() {
                     .position = mover.0.transform.position;
             }
 
-            if let Some(light) = mover.2 {
+            // TODO: Add light initial offset
+            /*if let Some(light) = mover.2 {
                 phys_world.phys_world.lights[light.light_id].position = mover.0.transform.position;
-            }
+            }*/
         }
     }
 
-    fn handle_gravity(mut movers: Query<(&mut Spatial, &Gravity)>, time: Res<Time>) {
+    fn handle_gravity(movers: Query<(&mut Spatial, &Gravity)>, time: Res<Time>) {
         for mut mover in movers {
             mover.0.velocity += mover.1.gravity * time.dt;
         }
     }
 
-    fn handle_pickup() {}
+    fn handle_pickup(
+        mut commands: Commands,
+        player: Single<(&Player, &mut PlayerStats, &Spatial, &RoomTrack)>,
+        pickups: Query<
+            (
+                &Pickup,
+                &Spatial,
+                Option<&ObjectLink>,
+                Option<&LightLink>,
+                Entity,
+                &RoomTrack,
+            ),
+            Without<Absent>,
+        >,
+        mut phys_world: ResMut<PortalWorld>,
+        mut pickup_writer: EventWriter<PickupEvent>,
+    ) {
+        for pickup in pickups {
+            let obj_self = match pickup.2 {
+                Some(obj) => nova::DistTarget::Object(obj.object_id),
+                None => nova::DistTarget::Position(pickup.1.transform.position),
+            };
+            let dist_check = phys_world.phys_world.get_closest(
+                obj_self,
+                pickup.5.room_id,
+                nova::DistTarget::Position(player.2.transform.position),
+                player.3.room_id,
+                true,
+                0.001,
+            );
+
+            if let Some(dist_check) = dist_check {
+                if dist_check.0 < pickup.0.range {
+                    pickup_writer.write(PickupEvent {
+                        pickup_type: pickup.0.pickup_type,
+                    });
+
+                    if let Some(obj) = pickup.2 {
+                        let obj = &mut phys_world.phys_world.objects[obj.object_id];
+                        obj.visibile = false;
+                        obj.tangible = false;
+                    }
+                    if let Some(light) = pickup.3 {
+                        phys_world.phys_world.lights[light.light_id].visible = false;
+                    }
+                    commands.entity(pickup.4).insert(Absent);
+                }
+            }
+        }
+    }
 
     fn check_can_see_sky(
-        mut players: Query<(&mut Player, &Spatial)>,
+        mut players: Query<(&mut Player, &Spatial, &RoomTrack)>,
         phys_world: Res<PortalWorld>,
     ) {
         for mut player in players.iter_mut() {
             player.0.can_see_sky = phys_world
                 .phys_world
                 .cast_ray(
-                    player.1.room_id,
+                    player.2.room_id,
                     Ray::new(player.1.transform.position, Vec3::Y).unwrap(),
+                    None,
+                    0.0,
                 )
                 .is_none();
         }
@@ -945,8 +1088,21 @@ fn main() {
     }
 
     fn handle_fire(
-        mut player: Single<(&mut WeaponViewmodel, &mut PlayerStats, &mut Player)>,
+        mut commands: Commands,
+        mut player: Single<(
+            &mut WeaponViewmodel,
+            &mut PlayerStats,
+            &mut Player,
+            &Spatial,
+            &RoomTrack,
+        )>,
         window_info: Res<WindowInfo>,
+        mut phys_world: ResMut<PortalWorld>,
+        assets: Res<Assets>,
+        spawn_handlers: Res<SpawnLogic>,
+        prefabs: Res<Prefabs>,
+        breakable_tracker: Res<BreakableTracker>,
+        mut damage_writer: EventWriter<DamageEvent>,
     ) {
         let is_fire_pressed = window_info
             .window
@@ -955,8 +1111,207 @@ fn main() {
         if player.1.ammo > 0 && is_fire_pressed && !player.2.fire_pressed {
             player.0.recoil_velocity = 9.0;
             player.1.ammo -= 1;
+
+            let gun_cast = phys_world.phys_world.cast_ray(
+                player.4.room_id,
+                Ray::new(player.3.transform.position, player.2.get_view()).unwrap(),
+                None,
+                0.0,
+            );
+            if let Some(gun_hit) = gun_cast {
+                let hit_obj = phys_world.phys_world.objects[gun_hit.hit_object].entity;
+                let hit_breakable = hit_obj.is_some_and(|entity| {
+                    breakable_tracker
+                        .breakables
+                        .get(gun_hit.hit_room)
+                        .is_some_and(|breakables| breakables.contains(&entity))
+                });
+
+                if hit_breakable {
+                    damage_writer.write(DamageEvent {
+                        amount: 1,
+                        target: hit_obj.unwrap(),
+                    });
+                } else {
+                    let mut light = prefabs.prefabs.get("missed_light").cloned().unwrap();
+                    light.position = gun_hit.hit_point + gun_hit.hit_normal;
+                    spawn_in_room(
+                        gun_hit.hit_room,
+                        light,
+                        &mut phys_world.phys_world,
+                        &assets.models,
+                        &mut commands,
+                        &spawn_handlers.spawn_logic,
+                    );
+                }
+            }
         }
-        player.2.fire_pressed = is_fire_pressed;
+    }
+
+    fn handle_glowstick(
+        mut commands: Commands,
+        player: Single<(
+            &mut WeaponViewmodel,
+            &mut PlayerStats,
+            &mut Player,
+            &Spatial,
+            &RoomTrack,
+        )>,
+        window_info: Res<WindowInfo>,
+        mut phys_world: ResMut<PortalWorld>,
+        assets: Res<Assets>,
+        spawn_handlers: Res<SpawnLogic>,
+        prefabs: Res<Prefabs>,
+    ) {
+        let is_fire_pressed = window_info
+            .window
+            .get_mouse_button(glfw::MouseButton::Button3)
+            == Action::Press;
+        if is_fire_pressed && !player.2.fire_pressed {
+            let gun_cast = phys_world.phys_world.cast_ray(
+                player.4.room_id,
+                Ray::new(player.3.transform.position, player.2.get_view()).unwrap(),
+                None,
+                0.0,
+            );
+            if let Some(gun_hit) = gun_cast {
+                let mut light = prefabs.prefabs.get("glowstick").cloned().unwrap();
+                light.position = gun_hit.hit_point + gun_hit.hit_normal;
+                spawn_in_room(
+                    gun_hit.hit_room,
+                    light,
+                    &mut phys_world.phys_world,
+                    &assets.models,
+                    &mut commands,
+                    &spawn_handlers.spawn_logic,
+                );
+            }
+        }
+    }
+
+    fn handle_fire_release(
+        mut player: Single<(
+            &mut WeaponViewmodel,
+            &mut PlayerStats,
+            &mut Player,
+            &Spatial,
+        )>,
+        window_info: Res<WindowInfo>,
+    ) {
+        let button_1 = window_info
+            .window
+            .get_mouse_button(glfw::MouseButton::Button1)
+            == Action::Press;
+        let button_3 = window_info
+            .window
+            .get_mouse_button(glfw::MouseButton::Button3)
+            == Action::Press;
+        player.2.fire_pressed = button_1 || button_3;
+    }
+
+    fn check_sylva(
+        mut player: Single<(&Player, &Spatial, &mut PlayerStats, &RoomTrack)>,
+        mut sylva: Single<(&mut Sylva, &Spatial, &ObjectLink, &RoomTrack)>,
+        phys_world: Res<PortalWorld>,
+        time: Res<Time>,
+    ) {
+        sylva.0.dropoff_cooldown = (sylva.0.dropoff_cooldown - time.dt).max(0.0);
+        if player.2.cores > 0 && sylva.0.needed > 0 {
+            let dist_check = phys_world.phys_world.get_closest(
+                nova::DistTarget::Position(player.1.transform.position),
+                player.3.room_id,
+                nova::DistTarget::Object(sylva.2.object_id),
+                sylva.3.room_id,
+                false,
+                0.0,
+            );
+
+            if let Some(dist_check) = dist_check {
+                if dist_check.0 < sylva.0.dropoff_range && sylva.0.dropoff_cooldown == 0.0 {
+                    player.2.cores -= 1;
+                    sylva.0.needed -= 1;
+                    sylva.0.dropoff_cooldown = sylva.0.dropoff_rate;
+                }
+            }
+        }
+    }
+
+    fn update_breakable_tracker(
+        added: Query<(Entity, &RoomTrack), Added<Breakable>>,
+        moved: Query<(Entity, &Spatial, &RoomTrack), (With<Breakable>, Changed<RoomTrack>)>,
+        mut breakable_tracker: ResMut<BreakableTracker>,
+        phys_world: Res<PortalWorld>,
+    ) {
+        for _i in 0..(phys_world.phys_world.rooms.len() - breakable_tracker.breakables.len()) {
+            breakable_tracker.breakables.push(Vec::new());
+        }
+        for tracker in added {
+            // TODO: Is this check necessary?
+            if !breakable_tracker.breakables[tracker.1.room_id].contains(&tracker.0) {
+                breakable_tracker.breakables[tracker.1.room_id].push(tracker.0);
+            }
+        }
+        for tracker in moved {
+            breakable_tracker.breakables[tracker.1.last_room_id].retain(|el| *el != tracker.0);
+            // TODO: Is this check necessary?
+            if !breakable_tracker.breakables[tracker.2.room_id].contains(&tracker.0) {
+                breakable_tracker.breakables[tracker.2.room_id].push(tracker.0);
+            }
+        }
+    }
+
+    fn update_last_rooms(mut room_tracks: Query<(&mut Spatial, &RoomTrack)>) {
+        for mut tracker in room_tracks.iter_mut() {
+            tracker.0.last_room_id = tracker.1.room_id;
+        }
+    }
+
+    fn handle_damage(
+        mut damage_events: EventReader<DamageEvent>,
+        mut breakables: Query<(
+            &mut Breakable,
+            Option<&ObjectLink>,
+            Option<&LightLink>,
+            Option<&DropOnBreak>,
+        )>,
+        mut commands: Commands,
+        mut phys_world: ResMut<PortalWorld>,
+        mut pickup_writer: EventWriter<PickupEvent>,
+    ) {
+        for event in damage_events.read() {
+            if let Ok(mut breakable) = breakables.get_mut(event.target) {
+                breakable.0.health = (breakable.0.health - event.amount).max(0);
+                if breakable.0.health == 0 {
+                    if let Some(obj) = breakable.1 {
+                        let obj = &mut phys_world.phys_world.objects[obj.object_id];
+                        obj.visibile = false;
+                        obj.tangible = false;
+                    }
+                    if let Some(light) = breakable.2 {
+                        phys_world.phys_world.lights[light.light_id].visible = false;
+                    }
+                    commands.entity(event.target).insert(Absent);
+
+                    if let Some(dropper) = breakable.3 {
+                        pickup_writer.write(PickupEvent {
+                            pickup_type: dropper.pickup_type,
+                        });
+                    }
+                }
+            }
+        }
+    }
+
+    fn handle_pickups(
+        mut pickup_reader: EventReader<PickupEvent>,
+        mut player: Single<&mut PlayerStats, With<Player>>,
+    ) {
+        for event in pickup_reader.read() {
+            match event.pickup_type {
+                PickupType::Ammo(amount) => player.ammo += amount,
+                PickupType::Core => player.cores += 1,
+            }
+        }
     }
 
     let mut world = World::new();
@@ -968,7 +1323,10 @@ fn main() {
         last_time: time,
         dt: 0.0,
     });
-    world.insert_resource(config.clone());
+    world.insert_resource(ActionMap {
+        action_map: control::ActionMap::new(&config.config["keyconfig"]).unwrap(),
+    });
+    world.insert_resource(config);
     world.insert_resource(audio_layers);
     world.insert_resource(assets);
     world.insert_resource(framebuffers);
@@ -979,10 +1337,7 @@ fn main() {
         width: window_width,
         height: window_height,
     });
-    world.insert_resource(WindowEvents { events: Vec::new() });
-    world.insert_resource(ActionMap {
-        action_map: control::ActionMap::new(&config.config["keyconfig"]).unwrap(),
-    });
+    world.insert_resource(WindowEvents::default());
     world.insert_resource(PortalWorld {
         phys_world: nova::World::new(),
     });
@@ -990,10 +1345,13 @@ fn main() {
         debug_state: 0,
         was_debug_pressed: false,
     });
-    world.insert_resource(AttachmentTracker {
-        spawned_rooms: Vec::new(),
-    });
+    world.insert_resource(AttachmentTracker::default());
     world.insert_resource(SpawnLogic { spawn_logic });
+    world.insert_resource(Prefabs { prefabs });
+    world.insert_resource(BreakableTracker::default());
+
+    EventRegistry::register_event::<DamageEvent>(&mut world);
+    EventRegistry::register_event::<PickupEvent>(&mut world);
 
     //world.spawn(Score { score: 0.0 });
 
@@ -1011,6 +1369,7 @@ fn main() {
                 fire_pressed: false,
             },
             Spatial::new(0, player_spawn_pos),
+            RoomTrack { room_id: 0 },
             RaycastCollider {
                 ray_origin: Vec3::Y * -2.0,
                 to_bottom: 2.0,
@@ -1019,11 +1378,7 @@ fn main() {
             Gravity {
                 gravity: Vec3::NEG_Y * 20.0,
             },
-            PlayerStats {
-                ammo: 10,
-                cores: 2,
-                goal: 7,
-            },
+            PlayerStats { ammo: 10, cores: 5 },
             WeaponViewmodel {
                 model: String::from("revenge"),
                 aim_transition: 0.0,
@@ -1039,22 +1394,35 @@ fn main() {
 
     init_sched.add_systems(setup);
     pre_input_sched.add_systems(update_time);
-    schedule
-        .add_systems(handle_debug_update)
-        .add_systems(
-            (
-                update_player_move,
-                handle_gravity,
-                handle_velocity,
-                handle_portal_cross,
-            )
-                .chain(),
+    schedule.add_systems((
+        handle_debug_update,
+        spinners,
+        check_can_see_sky,
+        update_audio,
+        viewmodel_update.after(handle_fire_release),
+        (update_breakable_tracker, update_last_rooms).chain(),
+        (
+            update_player_move,
+            handle_gravity,
+            handle_velocity,
+            handle_pickup,
+            handle_portal_cross,
+            handle_pickups,
+            check_sylva,
         )
-        //.add_systems(light_pulse)
-        .add_systems(spinners)
-        .add_systems(check_can_see_sky)
-        .add_systems((handle_window_events, handle_fire, viewmodel_update).chain())
-        .add_systems(update_audio);
+            .chain()
+            .after(spinners)
+            .before(update_last_rooms),
+        (
+            handle_window_events,
+            handle_fire,
+            handle_glowstick,
+            handle_fire_release,
+            handle_damage,
+        )
+            .chain()
+            .after(update_breakable_tracker),
+    ));
 
     init_sched.run(&mut world);
 
@@ -1082,6 +1450,8 @@ fn main() {
 
         // Render scene
 
+        let sylva = world.query::<&Sylva>().single(&world).unwrap();
+
         let framebuffers = &world.get_resource::<Framebuffers>().unwrap();
         let phys_world = &world.get_resource::<PortalWorld>().unwrap().phys_world;
         let window_info = &world.get_resource::<WindowInfo>().unwrap();
@@ -1100,6 +1470,7 @@ fn main() {
 
         let cam = world.entity(camera_ent).get::<Player>().unwrap();
         let player_spatial = world.entity(camera_ent).get::<Spatial>().unwrap();
+        let player_room = world.entity(camera_ent).get::<RoomTrack>().unwrap();
         let player_stats = world.entity(camera_ent).get::<PlayerStats>().unwrap();
         let player_weapon = world.entity(camera_ent).get::<WeaponViewmodel>().unwrap();
 
@@ -1121,6 +1492,7 @@ fn main() {
         };
 
         let assets = world.get_resource::<Assets>().unwrap();
+        let config = world.get_resource::<Config>().unwrap();
         let program = &assets.shaders["program"];
         let framebuffer_program = &assets.shaders["framebuffer_program"];
         let lightpass_program = &assets.shaders["lightpass_program"];
@@ -1183,7 +1555,7 @@ fn main() {
         let draw_steps = build_portal_draw_steps(
             &camera,
             &phys_world.rooms,
-            player_spatial.room_id,
+            player_room.room_id,
             7,
             &mut portal_debugs,
         );
@@ -1501,7 +1873,7 @@ fn main() {
             }
 
             ui_sylva.bind();
-            for i in 0..player_stats.goal {
+            for i in 0..sylva.needed {
                 let row = (i / 4) as f32;
                 let transform = Mat4::from_translation(Vec3::new(
                     0.94 + -0.06 * ((i % 4) as f32) + -0.030 * (row % 2.0),

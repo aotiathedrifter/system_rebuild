@@ -39,18 +39,18 @@ pub struct RoomTracker {
 
 #[derive(Component)]
 pub struct Spatial {
-    pub room_id: usize,
     pub transform: Transform,
     pub scale: Vec3,
     pub velocity: Vec3,
     pub mass: f32,
     pub drag: f32,
+    pub last_room_id: usize,
 }
 
 impl Spatial {
     pub fn new(room_id: usize, position: Vec3) -> Self {
         Self {
-            room_id,
+            last_room_id: room_id,
             transform: Transform {
                 position,
                 rotation: Quat::IDENTITY,
@@ -63,7 +63,7 @@ impl Spatial {
     }
     pub fn new_from_transform(room_id: usize, transform: Transform, scale: Vec3) -> Self {
         Self {
-            room_id,
+            last_room_id: room_id,
             transform,
             scale,
             mass: 1.0,
@@ -71,6 +71,11 @@ impl Spatial {
             drag: 0.0005,
         }
     }
+}
+
+#[derive(Component)]
+pub struct RoomTrack {
+    pub room_id: usize,
 }
 
 #[derive(Component)]
@@ -84,6 +89,17 @@ pub struct LightLink {
     pub initial_color: Vec3,
     pub initial_strength: f32,
     pub initial_radius: f32,
+}
+
+impl LightLink {
+    fn from_light(light_id: usize, light: &Light) -> Self {
+        Self {
+            light_id,
+            initial_color: light.color,
+            initial_strength: light.strength,
+            initial_radius: light.radius,
+        }
+    }
 }
 
 #[derive(Component)]
@@ -104,13 +120,41 @@ pub struct Gravity {
     pub gravity: Vec3,
 }
 
-enum PickupType {
+#[derive(Clone, Copy)]
+pub enum PickupType {
     Ammo(i32),
+    Core,
 }
 
-struct Pickup {
-    range: f32,
-    pickup_type: PickupType,
+#[derive(Component)]
+pub struct Pickup {
+    pub range: f32,
+    pub pickup_type: PickupType,
+}
+
+#[derive(Component)]
+pub struct DropOnBreak {
+    pub pickup_type: PickupType,
+}
+
+#[derive(Component)]
+pub struct Breakable {
+    pub health: i32,
+}
+
+#[derive(Component)]
+pub struct Absent;
+
+#[derive(Component)]
+pub struct Sylva {
+    pub dropoff_range: f32,
+    pub needed: i32,
+    pub spawn_range: [f32; 2],
+    pub spawn_type: String,
+    pub spawn_count: i32,
+    pub spawn_offset: Vec3,
+    pub dropoff_cooldown: f32,
+    pub dropoff_rate: f32,
 }
 
 pub fn spawn_room<'a>(
@@ -137,6 +181,7 @@ pub fn spawn_room<'a>(
         callback_id: 0,
         visibile: true,
         tangible: true,
+        entity: None,
     }));
 
     let mut rng = rng();
@@ -188,6 +233,39 @@ pub fn spawn_room<'a>(
         room_id,
         attachments,
     }
+}
+
+pub fn spawn_in_room(
+    room: usize,
+    prefab: EntityPrefab,
+    phys_world: &mut crate::nova::World,
+    models: &HashMap<String, Model>,
+    commands: &mut Commands,
+    spawn_handlers: &HashMap<String, Box<SpawnHandler>>,
+) {
+    let mut lights = Vec::new();
+    let mut objects = Vec::new();
+
+    let mut rng = rng();
+
+    let chance = get_rand(&prefab.properties.get("chance"), &mut rng).unwrap_or(1.0);
+    if rng.random_range(0.0..=1.0) <= chance {
+        if let Some(handler) = spawn_handlers.get(&prefab.entity_type) {
+            (handler)(
+                &mut objects,
+                &mut lights,
+                phys_world,
+                &prefab,
+                phys_world.rooms.len(), // TODO: Enforce
+                &mut rng,
+                models,
+                commands,
+            );
+        }
+    }
+
+    phys_world.rooms[room].lights.append(&mut lights);
+    phys_world.rooms[room].objects.append(&mut objects);
 }
 
 pub fn ensure_room_filled<'a, 'b>(
@@ -294,29 +372,26 @@ pub fn set_up_spawnlogic() -> HashMap<String, Box<SpawnHandler>> {
     let mut spawn_logic: HashMap<String, Box<SpawnHandler>> = HashMap::new();
 
     spawn_logic.entry("light".to_owned()).insert_entry(Box::new(
-        |_objects, lights, phys_world, entity, _room_id, rng, _models, commands| {
+        |_objects, lights, phys_world, entity, room_id, rng, _models, commands| {
             let radius = get_rand(&entity.properties.get("radius"), rng).unwrap_or(1.0);
             let strength = get_rand(&entity.properties.get("strength"), rng).unwrap_or(1.0);
             let red = get_rand(&entity.properties.get("red"), rng).unwrap_or(1.0);
             let green = get_rand(&entity.properties.get("green"), rng).unwrap_or(1.0);
             let blue = get_rand(&entity.properties.get("blue"), rng).unwrap_or(1.0);
             let color = Vec3::new(red, green, blue);
-            let light_id = phys_world.add_light(Light {
+            let light = Light {
                 position: entity.position,
                 callback_id: 0,
                 color,
                 radius: radius * LIGHT_RADIUS_MULT,
                 strength: strength * LIGHT_STRENGTH_MULT,
                 visible: true,
-            });
+            };
+            let light_id = phys_world.add_light(light.clone());
             commands.spawn((
-                LightLink {
-                    light_id,
-                    initial_color: color,
-                    initial_radius: radius,
-                    initial_strength: strength,
-                },
-                Spatial::new(0, entity.position),
+                LightLink::from_light(light_id, &light),
+                Spatial::new(room_id, entity.position),
+                RoomTrack { room_id },
             ));
             lights.push(light_id);
         },
@@ -349,25 +424,39 @@ pub fn set_up_spawnlogic() -> HashMap<String, Box<SpawnHandler>> {
                     ],
                     callback_id: 0,
                     visibile: true,
-                    tangible: false,
+                    tangible: true,
+                    entity: None,
                 });
-                commands.spawn((
-                    Spatial::new_from_transform(room_id, transform, scale),
-                    ObjectLink { object_id },
-                    Spinner {
-                        angle: 0.0,
-                        rate: 20.0 / 180.0 * PI,
-                    },
-                ));
-                objects.push(object_id);
-                lights.push(phys_world.add_light(Light {
+                let light = Light {
                     position: entity.position + Vec3::Y * 2.0,
                     callback_id: 0,
                     color: Vec3::new(0.9, 0.2, 0.2),
                     radius: 12.0,
                     strength: 2.0,
                     visible: true,
-                }));
+                };
+                let light_id = phys_world.add_light(light.clone());
+
+                phys_world.objects[object_id].entity = Some(
+                    commands
+                        .spawn((
+                            Spatial::new_from_transform(room_id, transform, scale),
+                            RoomTrack { room_id },
+                            ObjectLink { object_id },
+                            LightLink::from_light(light_id, &light),
+                            Spinner {
+                                angle: 0.0,
+                                rate: 20.0 / 180.0 * PI,
+                            },
+                            Breakable { health: 1 },
+                            DropOnBreak {
+                                pickup_type: PickupType::Core,
+                            },
+                        ))
+                        .id(),
+                );
+                objects.push(object_id);
+                lights.push(light_id);
             },
         ));
     spawn_logic
@@ -391,24 +480,37 @@ pub fn set_up_spawnlogic() -> HashMap<String, Box<SpawnHandler>> {
                     callback_id: 0,
                     visibile: true,
                     tangible: false,
+                    entity: None,
                 });
-                commands.spawn((
-                    Spatial::new_from_transform(room_id, transform, scale),
-                    ObjectLink { object_id },
-                    Spinner {
-                        angle: 0.0,
-                        rate: -40.0 / 180.0 * PI,
-                    },
-                ));
-                objects.push(object_id);
-                lights.push(phys_world.add_light(Light {
+                let light = Light {
                     position: entity.position + Vec3::Y,
                     callback_id: 0,
                     color: Vec3::new(0.0, 0.8, 0.476),
                     radius: 3.0,
                     strength: 1.0,
                     visible: true,
-                }));
+                };
+                let light_id = phys_world.add_light(light.clone());
+                phys_world.objects[object_id].entity = Some(
+                    commands
+                        .spawn((
+                            Spatial::new_from_transform(room_id, transform, scale),
+                            RoomTrack { room_id },
+                            ObjectLink { object_id },
+                            LightLink::from_light(light_id, &light),
+                            Spinner {
+                                angle: 0.0,
+                                rate: -40.0 / 180.0 * PI,
+                            },
+                            Pickup {
+                                range: 5.0,
+                                pickup_type: PickupType::Ammo(4),
+                            },
+                        ))
+                        .id(),
+                );
+                objects.push(object_id);
+                lights.push(light_id);
             },
         ));
     spawn_logic
@@ -432,24 +534,37 @@ pub fn set_up_spawnlogic() -> HashMap<String, Box<SpawnHandler>> {
                     callback_id: 0,
                     visibile: true,
                     tangible: false,
+                    entity: None,
                 });
-                commands.spawn((
-                    Spatial::new_from_transform(room_id, transform, scale),
-                    ObjectLink { object_id },
-                    Spinner {
-                        angle: 0.0,
-                        rate: -50.0 / 180.0 * PI,
-                    },
-                ));
-                objects.push(object_id);
-                lights.push(phys_world.add_light(Light {
+                let light = Light {
                     position: entity.position + Vec3::Y * 0.6,
                     callback_id: 0,
                     color: Vec3::new(0.0, 0.8, 0.476),
                     radius: 2.0,
                     strength: 1.0,
                     visible: true,
-                }));
+                };
+                let light_id = phys_world.add_light(light.clone());
+                phys_world.objects[object_id].entity = Some(
+                    commands
+                        .spawn((
+                            Spatial::new_from_transform(room_id, transform, scale),
+                            RoomTrack { room_id },
+                            ObjectLink { object_id },
+                            LightLink::from_light(light_id, &light),
+                            Spinner {
+                                angle: 0.0,
+                                rate: -50.0 / 180.0 * PI,
+                            },
+                            Pickup {
+                                range: 5.0,
+                                pickup_type: PickupType::Ammo(1),
+                            },
+                        ))
+                        .id(),
+                );
+                objects.push(object_id);
+                lights.push(light_id);
             },
         ));
     spawn_logic.entry("sylva".to_owned()).insert_entry(Box::new(
@@ -471,15 +586,31 @@ pub fn set_up_spawnlogic() -> HashMap<String, Box<SpawnHandler>> {
                 callback_id: 0,
                 visibile: true,
                 tangible: true,
+                entity: None,
             });
-            commands.spawn((
-                Spatial::new_from_transform(room_id, transform, scale),
-                ObjectLink { object_id },
-                Spinner {
-                    angle: 0.0,
-                    rate: 20.0 / 180.0 * PI,
-                },
-            ));
+            phys_world.objects[object_id].entity = Some(
+                commands
+                    .spawn((
+                        Spatial::new_from_transform(room_id, transform, scale),
+                        RoomTrack { room_id },
+                        ObjectLink { object_id },
+                        Spinner {
+                            angle: 0.0,
+                            rate: 20.0 / 180.0 * PI,
+                        },
+                        Sylva {
+                            dropoff_range: 20.0,
+                            needed: 7,
+                            spawn_range: [12.0, 25.0],
+                            spawn_type: "shadow".to_owned(),
+                            spawn_count: 20,
+                            spawn_offset: Vec3::NEG_Y * 4.0,
+                            dropoff_cooldown: 0.0,
+                            dropoff_rate: 1.0,
+                        },
+                    ))
+                    .id(),
+            );
             objects.push(object_id);
         },
     ));

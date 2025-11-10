@@ -343,6 +343,7 @@ impl Ray {
         model: &Model,
         model_transform: &Transform,
         model_scale: Vec3,
+        min_dist: f32,
     ) -> Option<(f32, Vec3)> {
         let inv_scale = 1.0 / model_scale;
         let effective_origin = self.origin - model_transform.position;
@@ -365,7 +366,7 @@ impl Ray {
                     ((effective_dir * hit.0) * model_scale).length(),
                     (model_transform.rotation.mul_vec3(hit.1) * model_scale).normalize(),
                 );
-                if nearest.is_none_or(|nearest| hit.0 < nearest.0) {
+                if hit.0 > min_dist && nearest.is_none_or(|nearest| hit.0 < nearest.0) {
                     nearest = Some(hit);
                 }
             }
