@@ -46,8 +46,8 @@ use rodio::{OutputStream, Sink};
 use room_loader::{EntityPrefab, EntityProp, RoomPrefab};
 use snow::{Framebuffer, ShaderProgram, Texture, TextureFilter, VAO};
 use worldgen::{
-    Absent, Breakable, DropOnBreak, Gravity, LightLink, ObjectLink, Pickup, PickupType,
-    RaycastCollider, RoomTrack, RoomTracker, Spatial, SpawnHandler, Spinner, Sylva,
+    Absent, Breakable, DropOnBreak, Gravity, Grow, LightLink, ObjectLink, Pickup, PickupType,
+    ProxBomb, RaycastCollider, RoomTrack, RoomTracker, Spatial, SpawnHandler, Spinner, Sylva,
     ensure_room_filled, spawn_in_room, spawn_room,
 };
 use yaml_rust::{Yaml, YamlLoader};
@@ -667,7 +667,7 @@ fn main() {
     }
 
     fn update_player_move(
-        mut player: Single<(&mut Player, &mut Spatial)>,
+        mut player: Single<(&mut Player, &mut Spatial), Without<Absent>>,
         window_info: Res<WindowInfo>,
         action_map: Res<ActionMap>,
     ) {
@@ -687,7 +687,8 @@ fn main() {
             &window_info.window,
         );
 
-        let move_vec = cam_side * input_vec.x /*+ Vec3::Y * input_vec.y*/ + cam_view * input_vec.z;
+        let move_vec =
+            cam_side * input_vec.x /*+ Vec3::Y * input_vec.y*/ + cam_forward * input_vec.z;
 
         if let Some(move_vec) = move_vec.try_normalize() {
             //player.1.transform.position += move_vec * MOVE_SPEED * time.dt;
@@ -1209,7 +1210,7 @@ fn main() {
         player.2.fire_pressed = button_1 || button_3;
     }
 
-    fn check_sylva(
+    fn handle_sylva_score(
         mut player: Single<(&Player, &Spatial, &mut PlayerStats, &RoomTrack)>,
         mut sylva: Single<(&mut Sylva, &Spatial, &ObjectLink, &RoomTrack)>,
         phys_world: Res<PortalWorld>,
@@ -1233,6 +1234,37 @@ fn main() {
                     sylva.0.dropoff_cooldown = sylva.0.dropoff_rate;
                 }
             }
+        }
+    }
+
+    fn handle_sylva_complete(
+        mut commands: Commands,
+        mut sylva: Single<(&mut Sylva, &Spatial, &ObjectLink, &RoomTrack)>,
+        mut phys_world: ResMut<PortalWorld>,
+        assets: Res<Assets>,
+        spawn_handlers: Res<SpawnLogic>,
+    ) {
+        if !sylva.0.done && sylva.0.needed == 0 {
+            let mut rng = rand::rng();
+            for _i in 0..sylva.0.spawn_count {
+                let delta = Quat::from_rotation_y(rng.random_range(0.0..(PI * 2.0)))
+                    .mul_vec3(Vec3::X * rng.random_range(sylva.0.spawn_range.clone()));
+                let prefab = EntityPrefab {
+                    name: "sylva_tree".to_owned(),
+                    entity_type: sylva.0.spawn_type.clone(),
+                    position: sylva.1.transform.position + delta + sylva.0.spawn_offset,
+                    properties: HashMap::new(),
+                };
+                spawn_in_room(
+                    sylva.3.room_id,
+                    prefab,
+                    &mut phys_world.phys_world,
+                    &assets.models,
+                    &mut commands,
+                    &spawn_handlers.spawn_logic,
+                );
+            }
+            sylva.0.done = true;
         }
     }
 
@@ -1314,6 +1346,94 @@ fn main() {
         }
     }
 
+    fn handle_grow(
+        mut growers: Query<(&mut Grow, &Spatial, &ObjectLink)>,
+        mut phys_world: ResMut<PortalWorld>,
+        time: Res<Time>,
+    ) {
+        for mut grower in growers.iter_mut() {
+            let obj = &mut phys_world.phys_world.objects[grower.2.object_id];
+
+            let anim = ((grower.0.progress - grower.0.delay) / grower.0.duration).clamp(0.0, 1.0);
+            obj.scale = Vec3::splat(grower.0.scale * anim);
+
+            grower.0.progress += time.dt;
+        }
+    }
+
+    fn handle_proxbombs(
+        mut commands: Commands,
+        mut proxbombs: Query<
+            (
+                &mut ProxBomb,
+                &Spatial,
+                &RoomTrack,
+                &mut Spinner,
+                &ObjectLink,
+                &LightLink,
+                Entity,
+            ),
+            Without<Absent>,
+        >,
+        player: Single<(&Player, &Spatial, &RoomTrack, Entity)>,
+        mut phys_world: ResMut<PortalWorld>,
+        time: Res<Time>,
+        mut damage_writer: EventWriter<DamageEvent>,
+    ) {
+        for mut prox in proxbombs.iter_mut() {
+            prox.3.rate = prox.0.agro / prox.0.agro_time * (prox.0.speedup / 180.0 * PI);
+
+            let light = &mut phys_world.phys_world.lights[prox.5.light_id];
+            if prox.0.agro < prox.0.agro_threshold {
+                light.radius = 5.0 + prox.0.agro / prox.0.agro_threshold * prox.0.agro_range;
+                light.strength = 3.0;
+                light.color = prox.5.initial_color;
+            } else {
+                light.color = Vec3::ONE;
+                light.strength = 3.0
+                    + (prox.0.agro - prox.0.agro_threshold)
+                        / (prox.0.agro_time - prox.0.agro_threshold)
+                        * 12.0;
+            }
+
+            let dist_check = phys_world.phys_world.get_closest(
+                nova::DistTarget::Position(player.1.transform.position),
+                player.2.room_id,
+                nova::DistTarget::ObjectOffset(prox.4.object_id, Vec3::Y),
+                prox.2.room_id,
+                true,
+                0.1,
+            );
+
+            let in_range = dist_check.is_some_and(|dist_check| dist_check.0 <= prox.0.agro_range);
+
+            if prox.0.agro >= prox.0.agro_time {
+                let light = &mut phys_world.phys_world.lights[prox.5.light_id];
+                light.visible = false;
+                let object = &mut phys_world.phys_world.objects[prox.4.object_id];
+                object.visibile = false;
+                object.tangible = false;
+                commands.entity(prox.6).insert(Absent);
+                if in_range {
+                    damage_writer.write(DamageEvent {
+                        amount: 1,
+                        target: player.3,
+                    });
+                }
+            } else if in_range {
+                prox.0.agro += time.dt;
+            } else {
+                prox.0.agro = (prox.0.agro
+                    + if prox.0.agro < prox.0.agro_threshold {
+                        -time.dt
+                    } else {
+                        time.dt
+                    })
+                .max(0.0);
+            }
+        }
+    }
+
     let mut world = World::new();
 
     let time = glfw.get_time() as f32;
@@ -1385,6 +1505,7 @@ fn main() {
                 recoil_transition: 0.0,
                 recoil_velocity: 0.0,
             },
+            Breakable { health: 1 },
         ))
         .id();
 
@@ -1397,6 +1518,7 @@ fn main() {
     schedule.add_systems((
         handle_debug_update,
         spinners,
+        handle_grow,
         check_can_see_sky,
         update_audio,
         viewmodel_update.after(handle_fire_release),
@@ -1408,16 +1530,19 @@ fn main() {
             handle_pickup,
             handle_portal_cross,
             handle_pickups,
-            check_sylva,
+            handle_sylva_score,
+            handle_sylva_complete,
         )
             .chain()
             .after(spinners)
+            .after(update_breakable_tracker)
             .before(update_last_rooms),
         (
             handle_window_events,
             handle_fire,
             handle_glowstick,
             handle_fire_release,
+            handle_proxbombs,
             handle_damage,
         )
             .chain()

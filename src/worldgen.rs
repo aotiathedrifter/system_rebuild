@@ -1,4 +1,4 @@
-use std::{collections::HashMap, f32::consts::PI};
+use std::{collections::HashMap, f32::consts::PI, ops::Range};
 
 use bevy_ecs::{component::Component, system::Commands};
 use glam::{Quat, Vec2, Vec3};
@@ -149,12 +149,30 @@ pub struct Absent;
 pub struct Sylva {
     pub dropoff_range: f32,
     pub needed: i32,
-    pub spawn_range: [f32; 2],
+    pub spawn_range: Range<f32>,
     pub spawn_type: String,
     pub spawn_count: i32,
     pub spawn_offset: Vec3,
     pub dropoff_cooldown: f32,
     pub dropoff_rate: f32,
+    pub done: bool,
+}
+
+#[derive(Component)]
+pub struct Grow {
+    pub scale: f32,
+    pub duration: f32,
+    pub delay: f32,
+    pub progress: f32,
+}
+
+#[derive(Component)]
+pub struct ProxBomb {
+    pub agro: f32,
+    pub agro_range: f32,
+    pub agro_time: f32,
+    pub agro_threshold: f32,
+    pub speedup: f32,
 }
 
 pub fn spawn_room<'a>(
@@ -256,7 +274,7 @@ pub fn spawn_in_room(
                 &mut lights,
                 phys_world,
                 &prefab,
-                phys_world.rooms.len(), // TODO: Enforce
+                room,
                 &mut rng,
                 models,
                 commands,
@@ -452,6 +470,13 @@ pub fn set_up_spawnlogic() -> HashMap<String, Box<SpawnHandler>> {
                             DropOnBreak {
                                 pickup_type: PickupType::Core,
                             },
+                            ProxBomb {
+                                agro: 0.0,
+                                agro_range: 15.0,
+                                agro_threshold: 2.0,
+                                agro_time: 4.0,
+                                speedup: 1000.0,
+                            },
                         ))
                         .id(),
                 );
@@ -601,12 +626,52 @@ pub fn set_up_spawnlogic() -> HashMap<String, Box<SpawnHandler>> {
                         Sylva {
                             dropoff_range: 20.0,
                             needed: 7,
-                            spawn_range: [12.0, 25.0],
-                            spawn_type: "shadow".to_owned(),
+                            spawn_range: 12.0..25.0,
+                            spawn_type: "tree".to_owned(),
                             spawn_count: 20,
                             spawn_offset: Vec3::NEG_Y * 4.0,
                             dropoff_cooldown: 0.0,
                             dropoff_rate: 1.0,
+                            done: false,
+                        },
+                    ))
+                    .id(),
+            );
+            objects.push(object_id);
+        },
+    ));
+    spawn_logic.entry("tree".to_owned()).insert_entry(Box::new(
+        |objects, _lights, phys_world, entity, room_id, rng, models, commands| {
+            let scale = Vec3::splat(0.0);
+            let transform = Transform {
+                position: entity.position,
+                rotation: Quat::IDENTITY,
+            };
+            let object_id = phys_world.add_object(Object {
+                transform: transform.clone(),
+                scale,
+                model: models["tree"].clone(),
+                materials: vec![
+                    Material::Color(Vec3::ONE, "objColor".to_string()),
+                    Material::Color(Vec3::ZERO, "emitColor".to_string()),
+                    //Material::Texture(&texture3, "albedoTexture".to_string()),
+                ],
+                callback_id: 0,
+                visibile: true,
+                tangible: false,
+                entity: None,
+            });
+            phys_world.objects[object_id].entity = Some(
+                commands
+                    .spawn((
+                        Spatial::new_from_transform(room_id, transform, scale),
+                        RoomTrack { room_id },
+                        ObjectLink { object_id },
+                        Grow {
+                            scale: rng.random_range(1.5..3.1),
+                            delay: rng.random_range(0.5..3.0),
+                            duration: rng.random_range(4.0..15.0),
+                            progress: 0.0,
                         },
                     ))
                     .id(),

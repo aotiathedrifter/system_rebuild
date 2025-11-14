@@ -71,6 +71,7 @@ pub struct RaycastResult {
 pub enum DistTarget {
     Position(Vec3),
     Object(usize),
+    ObjectOffset(usize, Vec3),
 }
 
 impl World {
@@ -122,10 +123,14 @@ impl World {
                 &portal.transform,
                 &target_portal.transform,
             );
-            // TODO: Need to shift ray origin to portal surface (otherwise can be blocked by objects behind portal in target room)
+            let new_dir = (new_ray_points[1] - new_ray_points[0]).normalize();
             let recurse_result = self.cast_ray(
                 portal.target_room,
-                Ray::from_points(new_ray_points[0], new_ray_points[1]).unwrap(),
+                Ray::new(
+                    new_ray_points[0] + new_dir * closest_portal.unwrap().0,
+                    new_dir,
+                )
+                .unwrap(),
                 None,
                 min_dist,
             );
@@ -162,20 +167,24 @@ impl World {
         let pos_a = match target_a {
             DistTarget::Position(pos) => pos,
             DistTarget::Object(obj) => self.objects[obj].transform.position,
+            DistTarget::ObjectOffset(obj, offset) => self.objects[obj].transform.position + offset,
         };
         let pos_b = match target_b {
             DistTarget::Position(pos) => pos,
             DistTarget::Object(obj) => self.objects[obj].transform.position,
+            DistTarget::ObjectOffset(obj, offset) => self.objects[obj].transform.position + offset,
         };
 
         let object_a = match target_a {
             DistTarget::Position(_) => None,
             DistTarget::Object(obj) => Some(obj),
+            DistTarget::ObjectOffset(obj, _offset) => Some(obj),
         };
 
         let object_b = match target_b {
             DistTarget::Position(_) => None,
             DistTarget::Object(obj) => Some(obj),
+            DistTarget::ObjectOffset(obj, _offset) => Some(obj),
         };
 
         if room_a == room_b && pos_a == pos_b {
@@ -710,7 +719,6 @@ fn render_portal_step(
         unsafe {
             glStencilOp(GL_KEEP, GL_KEEP, GL_DECR_WRAP);
             glColorMask(GL_FALSE, GL_FALSE, GL_FALSE, GL_FALSE);
-            glDisable(GL_DEPTH_TEST);
         }
 
         unlit_program.use_program();
@@ -722,7 +730,6 @@ fn render_portal_step(
 
         unsafe {
             glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
-            glEnable(GL_DEPTH_TEST);
             glStencilFunc(GL_EQUAL, portal_depth, 0xFF);
             glStencilOp(GL_KEEP, GL_KEEP, GL_KEEP);
         }

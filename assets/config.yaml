@@ -12,6 +12,7 @@ models:
   charge_small: "AmmoBox.glb"
   charge_bolt: "ChargeBolt.glb"
   revenge: "RevengeLight.glb"
+  tree: "Tree.glb"
   core_001: "CoreRoom.glb"
   core_002: "GardenOutdoors.glb"
   core_003: "StairwellHallway.glb"
