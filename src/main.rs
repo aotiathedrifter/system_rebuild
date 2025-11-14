@@ -231,7 +231,7 @@ fn main() {
     prefabs
         .entry("missed_light".to_owned())
         .insert_entry(EntityPrefab {
-            entity_type: "light".to_owned(),
+            entity_type: "hit_light".to_owned(),
             name: "missed_light".to_owned(),
             position: Vec3::ZERO,
             properties,
@@ -257,7 +257,7 @@ fn main() {
     prefabs
         .entry("glowstick".to_owned())
         .insert_entry(EntityPrefab {
-            entity_type: "light".to_owned(),
+            entity_type: "hit_light".to_owned(),
             name: "glowstick".to_owned(),
             position: Vec3::ZERO,
             properties,
@@ -621,6 +621,7 @@ fn main() {
             &assets.models,
             &mut commands,
             &spawn_logic.spawn_logic,
+            0,
         );
         let mut spawned_rooms = &mut room_trackers.spawned_rooms;
         assert!(
@@ -647,6 +648,7 @@ fn main() {
                     &assets.models,
                     &mut commands,
                     &spawn_logic.spawn_logic,
+                    1,
                 )
             },
             2,
@@ -756,6 +758,9 @@ fn main() {
 
                         let mut rng = rand::rng();
 
+                        let current_room_depth =
+                            phys_world.phys_world.rooms[player.2.room_id].depth;
+
                         ensure_room_filled(
                             &mut room_trackers.spawned_rooms,
                             player.2.room_id,
@@ -770,6 +775,7 @@ fn main() {
                                     &assets.models,
                                     &mut commands,
                                     &spawn_logic.spawn_logic,
+                                    current_room_depth + 1,
                                 )
                             },
                             2,

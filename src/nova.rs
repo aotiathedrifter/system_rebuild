@@ -51,6 +51,7 @@ pub struct Room {
     pub callback_id: usize,
     pub objects: Vec<usize>,
     pub lights: Vec<usize>,
+    pub depth: i32,
 }
 
 pub struct World {

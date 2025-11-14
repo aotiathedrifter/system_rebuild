@@ -5,7 +5,7 @@ use glam::{Quat, Vec2, Vec3};
 use rand::{Rng, rng, rngs::ThreadRng};
 
 use crate::{
-    crystal::Transform,
+    crystal::{AABB, Transform},
     formation::Model,
     nova::{Light, Material, Object, Room},
     room_loader::{EntityPrefab, RoomPrefab},
@@ -181,7 +181,17 @@ pub fn spawn_room<'a>(
     models: &'a HashMap<String, Model>,
     commands: &mut Commands,
     spawn_handlers: &HashMap<String, Box<SpawnHandler>>,
+    depth: i32,
 ) -> RoomTracker {
+    let room_id = phys_world.add_room(Room {
+        callback_id: 0,
+        bounds: AABB::new(Vec3::ZERO, Vec3::ZERO),
+        objects: Vec::new(),
+        lights: Vec::new(),
+        portals: Vec::new(),
+        depth,
+    });
+
     let mut objects = Vec::new();
 
     objects.push(phys_world.add_object(Object {
@@ -215,7 +225,7 @@ pub fn spawn_room<'a>(
                     &mut lights,
                     phys_world,
                     entity,
-                    phys_world.rooms.len(), // TODO: Enforce
+                    room_id,
                     &mut rng,
                     models,
                     commands,
@@ -240,13 +250,12 @@ pub fn spawn_room<'a>(
         .expect("Room model was not loaded correctly");
     aabb.min -= Vec3::splat(20.0);
     aabb.max += Vec3::splat(20.0);
-    let room_id = phys_world.add_room(Room {
-        callback_id: 0,
-        bounds: aabb,
-        objects,
-        lights,
-        portals: Vec::new(),
-    });
+
+    let room = &mut phys_world.rooms[room_id];
+    room.bounds = aabb;
+    room.objects.append(&mut objects);
+    room.lights.append(&mut lights);
+
     RoomTracker {
         room_id,
         attachments,
@@ -386,11 +395,20 @@ fn get_rand(prop: &Option<&crate::room_loader::EntityProp>, rng: &mut ThreadRng)
     }
 }
 
+const ROOM_DECAY_DEPTH_START: i32 = 3;
+const ROOM_DECAY_DEPTH_STEPS: f32 = 5.0;
+
 pub fn set_up_spawnlogic() -> HashMap<String, Box<SpawnHandler>> {
     let mut spawn_logic: HashMap<String, Box<SpawnHandler>> = HashMap::new();
 
     spawn_logic.entry("light".to_owned()).insert_entry(Box::new(
         |_objects, lights, phys_world, entity, room_id, rng, _models, commands| {
+            let depth = phys_world.rooms[room_id].depth;
+            let light_decay = if depth <= ROOM_DECAY_DEPTH_START {
+                1.0
+            } else {
+                1.0 - (depth - ROOM_DECAY_DEPTH_START) as f32 / ROOM_DECAY_DEPTH_STEPS
+            };
             let radius = get_rand(&entity.properties.get("radius"), rng).unwrap_or(1.0);
             let strength = get_rand(&entity.properties.get("strength"), rng).unwrap_or(1.0);
             let red = get_rand(&entity.properties.get("red"), rng).unwrap_or(1.0);
@@ -402,7 +420,7 @@ pub fn set_up_spawnlogic() -> HashMap<String, Box<SpawnHandler>> {
                 callback_id: 0,
                 color,
                 radius: radius * LIGHT_RADIUS_MULT,
-                strength: strength * LIGHT_STRENGTH_MULT,
+                strength: strength * LIGHT_STRENGTH_MULT * light_decay,
                 visible: true,
             };
             let light_id = phys_world.add_light(light.clone());
@@ -414,6 +432,34 @@ pub fn set_up_spawnlogic() -> HashMap<String, Box<SpawnHandler>> {
             lights.push(light_id);
         },
     ));
+
+    spawn_logic
+        .entry("hit_light".to_owned())
+        .insert_entry(Box::new(
+            |_objects, lights, phys_world, entity, room_id, rng, _models, commands| {
+                let radius = get_rand(&entity.properties.get("radius"), rng).unwrap_or(1.0);
+                let strength = get_rand(&entity.properties.get("strength"), rng).unwrap_or(1.0);
+                let red = get_rand(&entity.properties.get("red"), rng).unwrap_or(1.0);
+                let green = get_rand(&entity.properties.get("green"), rng).unwrap_or(1.0);
+                let blue = get_rand(&entity.properties.get("blue"), rng).unwrap_or(1.0);
+                let color = Vec3::new(red, green, blue);
+                let light = Light {
+                    position: entity.position,
+                    callback_id: 0,
+                    color,
+                    radius: radius * LIGHT_RADIUS_MULT,
+                    strength: strength * LIGHT_STRENGTH_MULT,
+                    visible: true,
+                };
+                let light_id = phys_world.add_light(light.clone());
+                commands.spawn((
+                    LightLink::from_light(light_id, &light),
+                    Spatial::new(room_id, entity.position),
+                    RoomTrack { room_id },
+                ));
+                lights.push(light_id);
+            },
+        ));
 
     spawn_logic
         .entry("shadow".to_owned())
