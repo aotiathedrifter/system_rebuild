@@ -10,6 +10,6 @@ out vec3 vertColor;
 
 void main() {
     vec3 worldPos = vec3(transform * vec4(aPos, 1.0));
-    gl_Position = vec4(worldPos.x * scale / aspect, -worldPos.z * scale, 0.0, 1.0);
+    gl_Position = vec4(worldPos.x * scale / aspect, -worldPos.z * scale, worldPos.y, 1.0);
     vertColor = aCol;
 }

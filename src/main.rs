@@ -11,9 +11,11 @@ mod worldgen;
 
 use core::f32;
 use std::{
+    array::from_fn,
     collections::HashMap,
     f32::consts::PI,
     fs::{self, File},
+    io::{Cursor, Read},
 };
 
 use bevy_ecs::{
@@ -52,8 +54,8 @@ use worldgen::{
 };
 use yaml_rust::{Yaml, YamlLoader};
 
-const LOOK_Y_SENS: f32 = 0.16;
-const LOOK_X_SENS: f32 = 0.16;
+const LOOK_Y_SENS: f32 = 0.003;
+const LOOK_X_SENS: f32 = 0.003;
 
 const MESSAGE_RELEASE: &str = "System Failure (2025) - ";
 const MESSAGE_FOCUS: &str = "System Failure (2025) - (Click to focus)";
@@ -106,20 +108,54 @@ struct Config {
     use_bloom: bool,
     use_rain: bool,
     anisotropic_level: f32,
-    volume: f32,
+    main_volume: f32,
+    music_volume: f32,
+    sfx_volume: f32,
+    mouse_sensitivity: f32,
 }
 
 #[derive(Resource)]
 struct Time {
     start_time: f32,
-    time: f32,
+    real_time: f32,
+    game_time: f32,
     last_time: f32,
     dt: f32,
+    time_scale: f32,
 }
 
 #[derive(Resource)]
 struct ActionMap {
     action_map: control::ActionMap,
+}
+
+const SFX_POOL_SIZE: usize = 4;
+
+struct SfxPool {
+    pool: [Sink; SFX_POOL_SIZE],
+    source: Vec<u8>,
+    current_idx: usize,
+}
+
+impl SfxPool {
+    fn new(stream: &OutputStream, source: Vec<u8>, volume: f32) -> Self {
+        Self {
+            pool: from_fn(|_| {
+                let mut sink = rodio::Sink::connect_new(stream.mixer());
+                sink.set_volume(volume);
+                sink
+            }),
+            source,
+            current_idx: 0,
+        }
+    }
+
+    fn trigger(&mut self) {
+        self.pool[self.current_idx].stop();
+        self.pool[self.current_idx]
+            .append(rodio::Decoder::new(Cursor::new(self.source.clone())).unwrap());
+        self.current_idx = (self.current_idx + 1) % SFX_POOL_SIZE;
+    }
 }
 
 #[derive(Resource)]
@@ -129,6 +165,9 @@ struct AudioLayers {
     pad: Sink,
     bass: Sink,
     drums: Sink,
+    click_pool: SfxPool,
+    gunshot_pool: SfxPool,
+    pickup_pool: SfxPool,
 }
 
 #[derive(Component)]
@@ -204,6 +243,8 @@ struct DamageEvent {
 struct PickupEvent {
     pickup_type: PickupType,
 }
+
+const PLAYER_SPAWN_POS: Vec3 = Vec3::new(0.0, 110.0, -10.0);
 
 fn main() {
     let spawn_logic = worldgen::set_up_spawnlogic();
@@ -282,7 +323,10 @@ fn main() {
             use_vsync: config["graphics"]["vsync"].as_bool().unwrap_or(true),
             use_bloom: config["graphics"]["bloom"].as_bool().unwrap_or(true),
             use_rain: config["graphics"]["rain"].as_bool().unwrap_or(true),
-            volume: config["audio"]["volume"].as_f64().unwrap_or(1.0) as f32,
+            main_volume: config["audio"]["volume"].as_f64().unwrap_or(1.0) as f32,
+            music_volume: config["audio"]["music"].as_f64().unwrap_or(1.0) as f32,
+            sfx_volume: config["audio"]["sfx"].as_f64().unwrap_or(1.0) as f32,
+            mouse_sensitivity: config["mouse_sensitivity"].as_f64().unwrap_or(1.0) as f32,
             config: config.clone(),
         }
     };
@@ -496,8 +540,8 @@ fn main() {
         let sink_pad = rodio::Sink::connect_new(&stream_handle.mixer());
         let sink_bass = rodio::Sink::connect_new(&stream_handle.mixer());
         let sink_drum = rodio::Sink::connect_new(&stream_handle.mixer());
-        sink_harp.set_volume(config.volume);
-        sink_pad.set_volume(config.volume);
+        sink_harp.set_volume(config.main_volume * config.music_volume);
+        sink_pad.set_volume(config.main_volume * config.music_volume);
         sink_bass.set_volume(0.0);
         sink_drum.set_volume(0.0);
         let music_harp_file = File::open("assets/audio/SFail_Harp.mp3").unwrap();
@@ -509,12 +553,40 @@ fn main() {
         sink_bass.append(rodio::Decoder::new_looped(music_bass_file).unwrap());
         sink_drum.append(rodio::Decoder::new_looped(music_drum_file).unwrap());
 
+        let mut sfx_click_file = File::open("assets/audio/Click1.wav").unwrap();
+        let mut sfx_gunshot_file = File::open("assets/audio/Gunshot1.wav").unwrap();
+        let mut sfx_pickup_file = File::open("assets/audio/Pickup1.wav").unwrap();
+
+        let mut click_data = Vec::new();
+        sfx_click_file.read_to_end(&mut click_data).unwrap();
+
+        let mut gunshot_data = Vec::new();
+        sfx_gunshot_file.read_to_end(&mut gunshot_data).unwrap();
+
+        let mut pickup_data = Vec::new();
+        sfx_pickup_file.read_to_end(&mut pickup_data).unwrap();
+
         AudioLayers {
-            stream: stream_handle,
             harp: sink_harp,
             pad: sink_pad,
             bass: sink_bass,
             drums: sink_drum,
+            click_pool: SfxPool::new(
+                &stream_handle,
+                click_data,
+                config.main_volume * config.sfx_volume,
+            ),
+            gunshot_pool: SfxPool::new(
+                &stream_handle,
+                gunshot_data,
+                config.main_volume * config.sfx_volume,
+            ),
+            pickup_pool: SfxPool::new(
+                &stream_handle,
+                pickup_data,
+                config.main_volume * config.sfx_volume,
+            ),
+            stream: stream_handle,
         }
     };
 
@@ -656,16 +728,21 @@ fn main() {
     }
 
     fn update_audio(time: Res<Time>, config: Res<Config>, audio_layers: Res<AudioLayers>) {
-        let runtime = time.time - time.start_time;
+        let runtime = time.real_time - time.start_time;
         let intensity = -(runtime / 10.0).cos() * 0.5 + 0.5;
         let violence = (-(runtime / 30.0 - f32::consts::PI).cos() * 0.5 + 0.5) * intensity;
-        audio_layers.bass.set_volume(intensity * config.volume);
-        audio_layers.drums.set_volume(violence * config.volume);
+        audio_layers
+            .bass
+            .set_volume(intensity * config.main_volume * config.music_volume);
+        audio_layers
+            .drums
+            .set_volume(violence * config.main_volume * config.music_volume);
     }
 
     fn update_time(mut time: ResMut<Time>) {
-        time.dt = time.time - time.last_time;
-        time.last_time = time.time;
+        time.dt = (time.real_time - time.last_time) * time.time_scale;
+        time.game_time += time.dt;
+        time.last_time = time.real_time;
     }
 
     fn update_player_move(
@@ -794,7 +871,6 @@ fn main() {
         action_map: Res<ActionMap>,
         config: Res<Config>,
         mut framebuffers: ResMut<Framebuffers>,
-        time: Res<Time>,
         mut cam: Single<&mut Player>,
     ) {
         for event in &window_events.events {
@@ -802,8 +878,12 @@ fn main() {
                 glfw::WindowEvent::CursorPos(x, y) => {
                     let cursor = Vec2::new(*x as f32, *y as f32);
                     if window_info.mouse_captured {
-                        cam.hrot -= (cursor.x - window_info.last_cursor.x) * LOOK_X_SENS * time.dt;
-                        cam.vrot -= (cursor.y - window_info.last_cursor.y) * LOOK_Y_SENS * time.dt;
+                        cam.hrot -= (cursor.x - window_info.last_cursor.x)
+                            * LOOK_X_SENS
+                            * config.mouse_sensitivity;
+                        cam.vrot -= (cursor.y - window_info.last_cursor.y)
+                            * LOOK_Y_SENS
+                            * config.mouse_sensitivity;
 
                         if cam.hrot > PI * 2.0 {
                             cam.hrot -= PI * 2.0;
@@ -899,7 +979,7 @@ fn main() {
     ) {
         for light in lights.iter_mut() {
             phys_world.phys_world.lights[light.light_id].strength =
-                time.time.sin() * 0.2 + light.initial_strength;
+                time.game_time.sin() * 0.2 + light.initial_strength;
         }
     }
 
@@ -1019,6 +1099,7 @@ fn main() {
         >,
         mut phys_world: ResMut<PortalWorld>,
         mut pickup_writer: EventWriter<PickupEvent>,
+        mut audio: ResMut<AudioLayers>,
     ) {
         for pickup in pickups {
             let obj_self = match pickup.2 {
@@ -1036,6 +1117,7 @@ fn main() {
 
             if let Some(dist_check) = dist_check {
                 if dist_check.0 < pickup.0.range {
+                    audio.pickup_pool.trigger();
                     pickup_writer.write(PickupEvent {
                         pickup_type: pickup.0.pickup_type,
                     });
@@ -1073,6 +1155,7 @@ fn main() {
 
     fn viewmodel_update(
         mut viewmodel_state: Single<&mut WeaponViewmodel>,
+        player: Single<(&Player, Option<&Absent>)>,
         time: Res<Time>,
         window_info: Res<WindowInfo>,
     ) {
@@ -1082,6 +1165,7 @@ fn main() {
             .window
             .get_mouse_button(glfw::MouseButton::Button2)
             == Action::Press
+            && player.1.is_none()
         {
             viewmodel_state.aim_transition += aim_speed * time.dt;
         } else {
@@ -1110,47 +1194,53 @@ fn main() {
         prefabs: Res<Prefabs>,
         breakable_tracker: Res<BreakableTracker>,
         mut damage_writer: EventWriter<DamageEvent>,
+        mut audio: ResMut<AudioLayers>,
     ) {
         let is_fire_pressed = window_info
             .window
             .get_mouse_button(glfw::MouseButton::Button1)
             == Action::Press;
-        if player.1.ammo > 0 && is_fire_pressed && !player.2.fire_pressed {
-            player.0.recoil_velocity = 9.0;
-            player.1.ammo -= 1;
+        if is_fire_pressed && !player.2.fire_pressed {
+            if player.1.ammo > 0 {
+                audio.gunshot_pool.trigger();
+                player.0.recoil_velocity = 9.0;
+                player.1.ammo -= 1;
 
-            let gun_cast = phys_world.phys_world.cast_ray(
-                player.4.room_id,
-                Ray::new(player.3.transform.position, player.2.get_view()).unwrap(),
-                None,
-                0.0,
-            );
-            if let Some(gun_hit) = gun_cast {
-                let hit_obj = phys_world.phys_world.objects[gun_hit.hit_object].entity;
-                let hit_breakable = hit_obj.is_some_and(|entity| {
-                    breakable_tracker
-                        .breakables
-                        .get(gun_hit.hit_room)
-                        .is_some_and(|breakables| breakables.contains(&entity))
-                });
-
-                if hit_breakable {
-                    damage_writer.write(DamageEvent {
-                        amount: 1,
-                        target: hit_obj.unwrap(),
+                let gun_cast = phys_world.phys_world.cast_ray(
+                    player.4.room_id,
+                    Ray::new(player.3.transform.position, player.2.get_view()).unwrap(),
+                    None,
+                    0.0,
+                );
+                if let Some(gun_hit) = gun_cast {
+                    let hit_obj = phys_world.phys_world.objects[gun_hit.hit_object].entity;
+                    let hit_breakable = hit_obj.is_some_and(|entity| {
+                        breakable_tracker
+                            .breakables
+                            .get(gun_hit.hit_room)
+                            .is_some_and(|breakables| breakables.contains(&entity))
                     });
-                } else {
-                    let mut light = prefabs.prefabs.get("missed_light").cloned().unwrap();
-                    light.position = gun_hit.hit_point + gun_hit.hit_normal;
-                    spawn_in_room(
-                        gun_hit.hit_room,
-                        light,
-                        &mut phys_world.phys_world,
-                        &assets.models,
-                        &mut commands,
-                        &spawn_handlers.spawn_logic,
-                    );
+
+                    if hit_breakable {
+                        damage_writer.write(DamageEvent {
+                            amount: 1,
+                            target: hit_obj.unwrap(),
+                        });
+                    } else {
+                        let mut light = prefabs.prefabs.get("missed_light").cloned().unwrap();
+                        light.position = gun_hit.hit_point + gun_hit.hit_normal;
+                        spawn_in_room(
+                            gun_hit.hit_room,
+                            light,
+                            &mut phys_world.phys_world,
+                            &assets.models,
+                            &mut commands,
+                            &spawn_handlers.spawn_logic,
+                        );
+                    }
                 }
+            } else {
+                audio.click_pool.trigger();
             }
         }
     }
@@ -1221,6 +1311,7 @@ fn main() {
         mut sylva: Single<(&mut Sylva, &Spatial, &ObjectLink, &RoomTrack)>,
         phys_world: Res<PortalWorld>,
         time: Res<Time>,
+        mut audio: ResMut<AudioLayers>,
     ) {
         sylva.0.dropoff_cooldown = (sylva.0.dropoff_cooldown - time.dt).max(0.0);
         if player.2.cores > 0 && sylva.0.needed > 0 {
@@ -1235,6 +1326,7 @@ fn main() {
 
             if let Some(dist_check) = dist_check {
                 if dist_check.0 < sylva.0.dropoff_range && sylva.0.dropoff_cooldown == 0.0 {
+                    audio.click_pool.trigger();
                     player.2.cores -= 1;
                     sylva.0.needed -= 1;
                     sylva.0.dropoff_cooldown = sylva.0.dropoff_rate;
@@ -1385,6 +1477,7 @@ fn main() {
         mut phys_world: ResMut<PortalWorld>,
         time: Res<Time>,
         mut damage_writer: EventWriter<DamageEvent>,
+        mut audio: ResMut<AudioLayers>,
     ) {
         for mut prox in proxbombs.iter_mut() {
             prox.3.rate = prox.0.agro / prox.0.agro_time * (prox.0.speedup / 180.0 * PI);
@@ -1414,17 +1507,19 @@ fn main() {
             let in_range = dist_check.is_some_and(|dist_check| dist_check.0 <= prox.0.agro_range);
 
             if prox.0.agro >= prox.0.agro_time {
-                let light = &mut phys_world.phys_world.lights[prox.5.light_id];
-                light.visible = false;
-                let object = &mut phys_world.phys_world.objects[prox.4.object_id];
-                object.visibile = false;
-                object.tangible = false;
+                audio.gunshot_pool.trigger();
                 commands.entity(prox.6).insert(Absent);
                 if in_range {
                     damage_writer.write(DamageEvent {
                         amount: 1,
                         target: player.3,
                     });
+                } else {
+                    let light = &mut phys_world.phys_world.lights[prox.5.light_id];
+                    light.visible = false;
+                    let object = &mut phys_world.phys_world.objects[prox.4.object_id];
+                    object.visibile = false;
+                    object.tangible = false;
                 }
             } else if in_range {
                 prox.0.agro += time.dt;
@@ -1440,14 +1535,27 @@ fn main() {
         }
     }
 
+    fn handle_freefall(mut player: Single<(&mut Spatial, &mut RoomTrack), With<Player>>) {
+        if player.0.transform.position.y < -100.0 {
+            player.0.transform.position = PLAYER_SPAWN_POS;
+            player.1.room_id = 0;
+        }
+    }
+
+    fn handle_player_die(_player: Single<&Player, Added<Absent>>, mut time: ResMut<Time>) {
+        time.time_scale = 0.05;
+    }
+
     let mut world = World::new();
 
     let time = glfw.get_time() as f32;
     world.insert_resource(Time {
-        time,
+        real_time: time,
+        game_time: 0.0,
         start_time: time,
         last_time: time,
         dt: 0.0,
+        time_scale: 1.0,
     });
     world.insert_resource(ActionMap {
         action_map: control::ActionMap::new(&config.config["keyconfig"]).unwrap(),
@@ -1481,20 +1589,18 @@ fn main() {
 
     //world.spawn(Score { score: 0.0 });
 
-    let player_spawn_pos = Vec3::new(0.0, 4.5, 12.0);
-
     let camera_ent = world
         .spawn((
             Player {
-                hrot: 0.0,
-                vrot: -0.3,
+                hrot: PI,
+                vrot: 0.0,
                 can_see_sky: false,
-                last_pos: player_spawn_pos,
+                last_pos: PLAYER_SPAWN_POS,
                 move_speed: 16.0,
                 sprint_mod: 15.0 / 9.0,
                 fire_pressed: false,
             },
-            Spatial::new(0, player_spawn_pos),
+            Spatial::new(0, PLAYER_SPAWN_POS),
             RoomTrack { room_id: 0 },
             RaycastCollider {
                 ray_origin: Vec3::Y * -2.0,
@@ -1504,7 +1610,7 @@ fn main() {
             Gravity {
                 gravity: Vec3::NEG_Y * 20.0,
             },
-            PlayerStats { ammo: 10, cores: 5 },
+            PlayerStats { ammo: 10, cores: 0 },
             WeaponViewmodel {
                 model: String::from("revenge"),
                 aim_transition: 0.0,
@@ -1528,6 +1634,10 @@ fn main() {
         check_can_see_sky,
         update_audio,
         viewmodel_update.after(handle_fire_release),
+        handle_freefall
+            .after(handle_velocity)
+            .before(update_last_rooms),
+        handle_player_die.after(handle_damage),
         (update_breakable_tracker, update_last_rooms).chain(),
         (
             update_player_move,
@@ -1566,7 +1676,7 @@ fn main() {
         .should_close()
     {
         let mut time = world.get_resource_mut::<Time>().unwrap();
-        time.time = glfw.get_time() as f32;
+        time.real_time = glfw.get_time() as f32;
 
         pre_input_sched.run(&mut world);
 
@@ -1849,7 +1959,7 @@ fn main() {
                 );
                 rain_program.set_vec2v("rainDrops", &drops);
                 rain_program.set_int("numDrops", num_drops);
-                rain_program.set_float("angle", 0.1);
+                rain_program.set_float("angle", look_up_percent.abs());
                 rain_program.set_float("strength", 170.0);
                 rain_program.set_float("size", 6.0);
 
@@ -1978,11 +2088,17 @@ fn main() {
             let ui_sylva = &assets.models["sylva"];
             //ui_sylva.bind_and_draw();
 
+            const ORIGINAL_ASPECT: f32 = 2.0;
+
+            let side_anchor =
+                (window_info.width as f32 / window_info.height as f32) - 0.06 * ORIGINAL_ASPECT;
+
             ui_charge.bind();
             for i in 0..player_stats.ammo {
-                let row = (i / 38) as f32;
+                let row = (i / 32) as f32;
                 let transform = Mat4::from_translation(Vec3::new(
-                    -0.94 + 0.05 * ((i % 38) as f32) + 0.025 * (row % 2.0),
+                    -side_anchor
+                        + (0.05 * ((i % 32) as f32) + 0.025 * (row % 2.0)) * ORIGINAL_ASPECT,
                     0.0,
                     -0.9 + 0.075 * row,
                 )) * ui_scale_mat
@@ -1995,10 +2111,14 @@ fn main() {
             for i in 0..player_stats.cores {
                 let row = (i / 20) as f32;
                 let transform = Mat4::from_translation(Vec3::new(
-                    -0.94 + 0.06 * ((i % 20) as f32) + 0.025 * (row % 2.0),
-                    0.0,
+                    -side_anchor
+                        + (0.06 * ((i % 20) as f32) + 0.025 * (row % 2.0)) * ORIGINAL_ASPECT,
+                    -1.08,
                     0.9 - 0.075 * row,
-                )) * ui_scale_mat;
+                )) * Mat4::from_rotation_y(PI)
+                    * ui_scale_mat
+                    * Mat4::from_scale(Vec3::splat(2.0))
+                    * Mat4::from_scale(Vec3::new(1.0, 0.25, 1.0));
                 ui_program.set_mat4("transform", &transform);
                 ui_shadow.draw();
             }
@@ -2007,10 +2127,13 @@ fn main() {
             for i in 0..sylva.needed {
                 let row = (i / 4) as f32;
                 let transform = Mat4::from_translation(Vec3::new(
-                    0.94 + -0.06 * ((i % 4) as f32) + -0.030 * (row % 2.0),
+                    side_anchor
+                        + (-0.06 * ((i % 4) as f32) + -0.030 * (row % 2.0)) * ORIGINAL_ASPECT,
                     0.0,
                     0.9 - 0.075 * row,
-                )) * ui_scale_mat;
+                )) * Mat4::from_rotation_y(PI / 10.0)
+                    * ui_scale_mat
+                    * Mat4::from_scale(Vec3::new(2.0, 0.1, 2.0));
                 ui_program.set_mat4("transform", &transform);
                 ui_sylva.draw();
             }
