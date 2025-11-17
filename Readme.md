@@ -2,6 +2,8 @@
 
 by Aotia Dusk
 
+![Screenshot 1](assets/screenshots/Screenshot1.png)
+
 This project is a rebuild of an old school/personal project I made years ago, but rewritten in Rust, and using only assets I have permission to distribute as I wish. I've tried to match the visuals and gameplay as closely as I can, though I had to replace the sound effects and "game over" text. I've also ended up fixing a few bugs, given the nature of recoding the project from scratch after over 8 years of experience.
 
 There's still more I want to do with the project, but the first goal I wanted to reach was something I've wanted basically since I finished the old version of the project. As it was a project build up from other school projects while learning game engine development (and software development in general), the structure was both rushed and poorly built. The old version was basically as complex as it could be without being a pain to expand. So I've wanted to remake the project in something that's easier to work with than my old game engine project. (I'm still proud of what I built, all things considered, but it's not a codebase I want to keep working in.)
@@ -34,6 +36,7 @@ sudo make install
 * Portal rendering (None of the rooms are actually next to each other. They're all connected via portals.)
 * Randomized map layout (Rooms are pulled randomly, and are generated with randomized chances for pickups and enemies, and randomized light colors)
 * (Technically) moddable. Models can be specified by the config, and rooms are defined in plaintext .yaml files. (Also, you're looking at the source code.) I plan to add better tools for this eventually.
+* Rain and bloom shaders! (They're not all that fancy, and the bloom could be more efficient, but I like them.)
 
 ## Credits
 * Font: "Pixel Bitmap Fonts" by frostyfreeze at [frostyfreeze.itch.io](frostyfreeze.itch.io) (Modified by me to add box drawing characters, and align the remaining characters to ASCII)
@@ -45,3 +48,15 @@ sudo make install
 * Dynamic audio
 * Improved room generation with better differentiation between two instances of any given room
 * More (currently out of scope) features as I learn from smaller proof-of-concept projects
+
+## More Screenshots
+
+![Screenshot 2](assets/screenshots/Screenshot2.png)
+
+![Screenshot 3](assets/screenshots/Screenshot3.png)
+
+![Screenshot 4](assets/screenshots/Screenshot4.png)
+
+![Screenshot 5](assets/screenshots/Screenshot5.png)
+
+![Screenshot 6](assets/screenshots/Screenshot6.png)
