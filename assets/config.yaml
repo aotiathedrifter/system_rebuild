@@ -29,6 +29,7 @@ textures:
   Skysoul: "Skysoul.png"
   Noise: "Noise.bmp"
   Pixel: "Pixel.png"
+  Font: "frostyfreeze.itch.io_thick_8x8_aotia_mod_ascii.png"
 shaders:
   program: ["main.vert.glsl", "main.frag.glsl"]
   framebuffer_program: ["framebuffer.vert.glsl","framebuffer.frag.glsl"]
@@ -44,6 +45,7 @@ shaders:
   debug_program: ["framebuffer.vert.glsl","debug.frag.glsl"]
   debug_lines_program: ["debug.vert.glsl","debug.frag.glsl"]
   ui_program: ["debug.vert.glsl","ui.frag.glsl"]
+  sprite_program: ["debug.vert.glsl","spritesheet.frag.glsl"]
 rooms:
   - core
   - garden
@@ -96,3 +98,7 @@ keyconfig:
     - LeftShift
   Unfocus:
     - LeftAlt
+  Restart:
+    - R
+  MidgameReset:
+    - T

@@ -618,7 +618,7 @@ fn main() {
         program.use_program();
         program.set_vec3(
             "clipPos",
-            &(clip_plane.position + -clip_plane.normal * clip_plane.position.length() * 0.01),
+            &(clip_plane.position + -clip_plane.normal /* * clip_plane.position.length() */ * 0.01),
         );
         program.set_vec3("clipNormal", &clip_plane.normal);
         program.set_int("albedoTexture", 0);
@@ -1180,13 +1180,16 @@ fn main() {
 
     fn handle_fire(
         mut commands: Commands,
-        mut player: Single<(
-            &mut WeaponViewmodel,
-            &mut PlayerStats,
-            &mut Player,
-            &Spatial,
-            &RoomTrack,
-        )>,
+        mut player: Single<
+            (
+                &mut WeaponViewmodel,
+                &mut PlayerStats,
+                &mut Player,
+                &Spatial,
+                &RoomTrack,
+            ),
+            Without<Absent>,
+        >,
         window_info: Res<WindowInfo>,
         mut phys_world: ResMut<PortalWorld>,
         assets: Res<Assets>,
@@ -1546,6 +1549,58 @@ fn main() {
         time.time_scale = 0.05;
     }
 
+    fn handle_restart(
+        mut commands: Commands,
+        mut player: Single<(
+            &mut Breakable,
+            &mut PlayerStats,
+            &mut Spatial,
+            &mut RoomTrack,
+            Entity,
+            Option<&Absent>,
+            &mut Player,
+        )>,
+        others: Query<Entity, (With<RoomTrack>, Without<Player>)>,
+        mut phys_world: ResMut<PortalWorld>,
+        mut breakables: ResMut<BreakableTracker>,
+        mut room_trackers: ResMut<AttachmentTracker>,
+        actions: Res<ActionMap>,
+        window: Res<WindowInfo>,
+        mut time: ResMut<Time>,
+        assets: Res<Assets>,
+        spawn_logic: Res<SpawnLogic>,
+    ) {
+        if player.5.is_some()
+            && actions
+                .action_map
+                .check_action(InputAction::Restart, &window.window)
+        {
+            // TODO: Handle this better
+            player.0.health = 1;
+            player.1.ammo = 10;
+            player.1.cores = 0;
+            player.2.velocity = Vec3::ZERO;
+            player.2.transform.position = PLAYER_SPAWN_POS;
+            player.2.last_room_id = 0;
+            player.3.room_id = 0;
+            player.6.last_pos = PLAYER_SPAWN_POS;
+            player.6.hrot = PI;
+            player.6.vrot = 0.0;
+            commands.entity(player.4).remove::<Absent>();
+            time.time_scale = 1.0;
+            for other in others {
+                commands.entity(other).despawn();
+            }
+            phys_world.phys_world.lights.clear();
+            phys_world.phys_world.objects.clear();
+            phys_world.phys_world.rooms.clear();
+            breakables.breakables.clear();
+            room_trackers.spawned_rooms.clear();
+
+            setup(commands, phys_world, room_trackers, assets, spawn_logic);
+        }
+    }
+
     let mut world = World::new();
 
     let time = glfw.get_time() as f32;
@@ -1628,6 +1683,7 @@ fn main() {
     init_sched.add_systems(setup);
     pre_input_sched.add_systems(update_time);
     schedule.add_systems((
+        handle_restart,
         handle_debug_update,
         spinners,
         handle_grow,
@@ -1714,6 +1770,7 @@ fn main() {
         let player_room = world.entity(camera_ent).get::<RoomTrack>().unwrap();
         let player_stats = world.entity(camera_ent).get::<PlayerStats>().unwrap();
         let player_weapon = world.entity(camera_ent).get::<WeaponViewmodel>().unwrap();
+        let player_dead = world.entity(camera_ent).get::<Absent>().is_some();
 
         // TODO: Duplicated code
         let cam_forward = Vec3::new(-cam.hrot.sin(), 0.0, -cam.hrot.cos());
@@ -1748,8 +1805,10 @@ fn main() {
         let rain_program = &assets.shaders["rain_program"];
         let post_process_offset_program = &assets.shaders["post_process_offset_program"];
         let ui_program = &assets.shaders["ui_program"];
+        let sprite_program = &assets.shaders["sprite_program"];
 
         let white_pixel_texture = &assets.textures["Pixel"];
+        let font_texture = &assets.textures["Font"];
 
         let draw_debug_normal_2d = |origin: Vec3, direction: Vec3, length: f32, color: Vec3| {
             let normal = direction.clone().normalize();
@@ -2136,6 +2195,40 @@ fn main() {
                     * Mat4::from_scale(Vec3::new(2.0, 0.1, 2.0));
                 ui_program.set_mat4("transform", &transform);
                 ui_sylva.draw();
+            }
+
+            let draw_text = |text: &str, size, origin| {
+                let text_width = text.len() as f32 * size;
+                for (i, c) in text.chars().enumerate() {
+                    sprite_program.set_int("tile", c as i32);
+                    let transform = Mat4::from_translation(
+                        origin
+                            + Vec3::new(
+                                i as f32 * size - (text_width / 2.0) + (size / 2.0),
+                                0.0,
+                                0.0,
+                            ),
+                    ) * Mat4::from_scale(Vec3::new(size / 2.0, 1.0, size / 2.0));
+                    sprite_program.set_mat4("transform", &transform);
+                    plane.draw();
+                }
+            };
+
+            if player_dead {
+                font_texture.bind_to_slot(0).expect("Bad slot");
+                sprite_program.use_program();
+                sprite_program.set_float("aspect", window_width as f32 / window_height as f32);
+                sprite_program.set_int("spritesheet", 0);
+                sprite_program.set_vec3("color", &(Vec3::new(0.475, 0.02, 0.02) * 1.5));
+                sprite_program.set_float("scale", 1.0);
+                plane.bind();
+                draw_text("GAME", 0.2, Vec3::new(0.0, 0.0, -0.2));
+                draw_text("OVER!", 0.2, Vec3::new(0.05, 0.0, 0.05));
+                draw_text(
+                    &format!("Press \"{}\" to restart.", "R"),
+                    0.1,
+                    Vec3::new(0.0, 0.0, 0.25),
+                );
             }
 
             unsafe {

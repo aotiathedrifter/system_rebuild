@@ -20,6 +20,8 @@ pub enum InputAction {
     Down,
     Sprint,
     Unfocus,
+    Restart,
+    MidgameReset,
 }
 
 pub struct ActionMap(HashMap<InputAction, Vec<Key>>);
