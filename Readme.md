@@ -32,6 +32,16 @@ make
 sudo make install
 ```
 
+## Controls
+The controls are mostly configurable, but by default:
+* Click to focus the window and lock the cursor (not configurable)
+* Left Alt to release the cursor
+* Escape to quit
+* WASD to move
+* Left Shift to sprint
+* R to restart on death
+* F for debug modes
+
 ## Features
 * Portal rendering (None of the rooms are actually next to each other. They're all connected via portals.)
 * Randomized map layout (Rooms are pulled randomly, and are generated with randomized chances for pickups and enemies, and randomized light colors)
@@ -43,10 +53,12 @@ sudo make install
 * Everything else: Me (Aotia Dusk)
 
 ## Next Goals
+* Integrate egui
 * Room editor
 * More rooms and entity types
-* Dynamic audio
+* Dynamic (and improved) audio
 * Improved room generation with better differentiation between two instances of any given room
+* Update project to use wgpu or full Bevy engine
 * More (currently out of scope) features as I learn from smaller proof-of-concept projects
 
 ## More Screenshots
