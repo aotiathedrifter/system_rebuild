@@ -49,7 +49,7 @@ The controls are mostly configurable, but by default:
 * Rain and bloom shaders! (They're not all that fancy, and the bloom could be more efficient, but I like them.)
 
 ## Credits
-* Font: "Pixel Bitmap Fonts" by frostyfreeze at [frostyfreeze.itch.io](frostyfreeze.itch.io) (Modified by me to add box drawing characters, and align the remaining characters to ASCII)
+* Font: "Pixel Bitmap Fonts" by frostyfreeze at [frostyfreeze.itch.io](https://frostyfreeze.itch.io/pixel-bitmap-fonts-png-xml) (Modified by me to add box drawing characters, and align the remaining characters to ASCII)
 * Everything else: Me (Aotia Dusk)
 
 ## Next Goals
